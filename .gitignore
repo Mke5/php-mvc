@@ -1,0 +1,10 @@
+# Local configuration (copy config.example.php to config.php)
+/app/core/config.php
+
+# Dependencies
+/vendor/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

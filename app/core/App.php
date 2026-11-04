@@ -26,12 +26,12 @@ class App
 
         // Default controller
         $controllerName = !empty($URL[0]) ? ucfirst($URL[0]) : "Home";
-        $filename = "../app/controllers/{$controllerName}.php";
+        $filename = __DIR__ . "/../controllers/{$controllerName}.php";
 
         if (file_exists($filename)) {
             require_once $filename;
         } else {
-            require_once "../app/controllers/_404.php";
+            require_once __DIR__ . "/../controllers/_404.php";
             $controllerName = "_404";
         }
 
@@ -42,9 +42,15 @@ class App
         }
 
         $controller = new $controllerClass();
-        
-        // Determine method (default: index)
-        $method = !empty($URL[1]) && method_exists($controller, $URL[1]) ? $URL[1] : "index";
+
+        // Determine method (default: index).
+        // is_callable skips private/protected methods (method_exists would
+        // not, causing a fatal error), and magic methods are never routed.
+        $method = !empty($URL[1])
+            && is_callable([$controller, $URL[1]])
+            && !str_starts_with($URL[1], '__')
+            ? $URL[1]
+            : "index";
 
         // Sanitize request parameters (GET & POST)
         $params = array_values(array_filter($URL, fn($value) => !is_null($value) && $value !== ''));

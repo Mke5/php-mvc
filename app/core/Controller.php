@@ -9,10 +9,11 @@ class Controller
 
 	protected function loadModel($model){
 
-		if(file_exists("../app/models/".$model.".php")){
-			
-			include "../app/models/".$model.".php";
-			return $model = new $model();
+		$path = __DIR__ . "/../models/" . $model . ".php";
+		if(file_exists($path)){
+
+			include $path;
+			return new $model();
 		}
 
 		return false;
@@ -21,7 +22,7 @@ class Controller
 
 	protected function view($name, $data = [])
 	{
-		$filename = "../app/views/".$name.".view.php";
+		$filename = __DIR__ . "/../views/" . $name . ".view.php";
 		if(file_exists($filename))
 		{
 			if (is_array($data)) {
@@ -29,8 +30,7 @@ class Controller
 			}
             require_once $filename;
 		}else{
-			$filename = "../app/views/404.view.php";
-			require_once $filename;
+			require_once __DIR__ . "/../views/404.view.php";
 		}
 	}
 }

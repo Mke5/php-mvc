@@ -9,9 +9,9 @@ spl_autoload_register(function ($class) {
     $class = str_replace("\\", "/", $class);
 
     $directories = [
-        "../app/core/",
-        "../app/models/",
-        "../app/controllers/"
+        __DIR__ . "/",
+        __DIR__ . "/../models/",
+        __DIR__ . "/../controllers/"
     ];
 
     foreach ($directories as $directory) {

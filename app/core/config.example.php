@@ -39,7 +39,7 @@ if($serverName == 'localhost')
 
 }
 
-define('APP_NAME', "My Webiste");
+define('APP_NAME', "My Website");
 define('APP_DESC', "Best website on the planet");
 
 

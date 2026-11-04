@@ -18,10 +18,9 @@ A lightweight PHP MVC framework built for educational purposes to demonstrate co
 ## 🚀 Quick Start
 
 ### Requirements
-- PHP 7.4+ with PDO extension
+- PHP 8.0+ with PDO extension
 - MySQL 5.7+ or MariaDB 10.2+
 - Apache/Nginx with mod_rewrite enabled
-- Composer (for dependency management)
 
 ### Installation
 ```bash
