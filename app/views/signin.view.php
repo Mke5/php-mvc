@@ -1,7 +1,20 @@
-<!-- your form should submit to a method in the Signin controller called authenticate. The authenticate method should validate the form data, authenticate the user, and redirect to the home page if successful. If the authentication fails, the user should be redirected back to the signin page with an error message. Same also for your signup page. Here is the form code for the signin page: -->
+<section class="auth">
+    <h1>Sign in</h1>
+    <p class="muted">Use the demo account after running <code>php sh db:seed</code>.</p>
 
-<form action="<?= ROOT_URL ?>/signin/authenticate" method="post">
-    <input type="text" name="username" value="<?= old_value('username') ?>" placeholder="Username">
-    <input type="password" name="password" placeholder="Password">
-    <button type="submit">Sign In</button>
-</form>
+    <form class="form" action="<?= url('signin/authenticate') ?>" method="post" novalidate>
+        <?= csrf_field() ?>
+
+        <label for="email">Email</label>
+        <input id="email" type="email" name="email" value="<?= esc(old_value('email')) ?>"
+               autocomplete="email" required>
+
+        <label for="password">Password</label>
+        <input id="password" type="password" name="password"
+               autocomplete="current-password" required>
+
+        <button class="btn btn-block" type="submit">Sign in</button>
+    </form>
+
+    <p class="muted">No account yet? <a href="<?= url('signup') ?>">Create one</a>.</p>
+</section>

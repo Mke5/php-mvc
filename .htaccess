@@ -1,4 +1,12 @@
+# Convenience rules for hosts whose document root is the project folder.
+# The recommended setup is to point the document root at public/ instead.
+
 RewriteEngine On
+
+# Serve uploaded files and assets from the public directory.
+RewriteRule ^(assets|uploads)/(.*)$ public/$1/$2 [L]
+
+# Front controller.
 RewriteRule ^$ public/index.php [L]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d

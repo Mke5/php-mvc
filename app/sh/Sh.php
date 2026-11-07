@@ -1,886 +1,995 @@
-<?php 
+<?php
+
+/**
+ * Sh - the command line companion for this framework.
+ */
 
 namespace App\Sh;
 
-defined('CPATH') or exit('No direct script access allowed');
-
-require_once __DIR__ . "/../core/config.php";
 use PDO;
-use PDOException;
+use Throwable;
+
+defined('BASE_PATH') OR exit('No direct script access allowed');
 
 class Sh
 {
+    private const GREEN = '32';
+    private const RED = '31';
+    private const YELLOW = '33';
+    private const BLUE = '34';
 
-    private $version = '1.0.0';
+    private string $version = '2.0.0';
+    private ?PDO $pdo = null;
 
+    /* ---------------------------------------------------------------------
+     | Output helpers
+     | ------------------------------------------------------------------ */
 
-    private function singularize($word)
+    public function colorText(string $text, string $colorCode): string
     {
-        // Basic irregular words
+        return "\033[" . $colorCode . 'm' . $text . "\033[0m";
+    }
+
+    public function info(string $message): void
+    {
+        echo $this->colorText($message, self::BLUE) . PHP_EOL;
+    }
+
+    public function success(string $message): void
+    {
+        echo $this->colorText('  ' . $message, self::GREEN) . PHP_EOL;
+    }
+
+    public function warn(string $message): void
+    {
+        echo $this->colorText($message, self::YELLOW) . PHP_EOL;
+    }
+
+    public function error(string $message): void
+    {
+        fwrite(STDERR, $this->colorText('Error: ' . $message, self::RED) . PHP_EOL);
+    }
+
+    /** Print an error and stop with a non-zero exit code. */
+    private function fail(string $message): never
+    {
+        $this->error($message);
+        exit(1);
+    }
+
+    /** Prompt for a line of input. */
+    private function ask(string $question): string
+    {
+        echo $question . ' ';
+        $handle = fopen('php://stdin', 'r');
+        $answer = $handle ? fgets($handle) : false;
+
+        return trim((string) $answer);
+    }
+
+    private function confirm(string $question): bool
+    {
+        return strtolower($this->ask($question . ' (yes/no):')) === 'yes';
+    }
+
+    /* ---------------------------------------------------------------------
+     | Connection management
+     | ------------------------------------------------------------------ */
+
+    /** Connect to the server with no database selected (MySQL) or to the file (SQLite). */
+    private function serverConnection(): PDO
+    {
+        $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
+
+        if (DB_DRIVER === 'sqlite') {
+            $path = $this->sqlitePath();
+            $directory = dirname($path);
+
+            if (!is_dir($directory)) {
+                mkdir($directory, 0775, true);
+            }
+
+            return new PDO('sqlite:' . $path, null, null, $options);
+        }
+
+        return new PDO(
+            sprintf('mysql:host=%s;port=%d;charset=utf8mb4', DBHOST, DBPORT),
+            DBUSER,
+            DBPASS,
+            $options
+        );
+    }
+
+    /** Connect to the configured database. */
+    private function pdo(): PDO
+    {
+        if ($this->pdo instanceof PDO) {
+            return $this->pdo;
+        }
+
+        try {
+            if (DB_DRIVER === 'sqlite') {
+                $this->pdo = new PDO('sqlite:' . $this->sqlitePath(), null, null, [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                ]);
+            } else {
+                $this->pdo = new PDO(
+                    sprintf(
+                        'mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
+                        DBHOST,
+                        DBPORT,
+                        DBNAME
+                    ),
+                    DBUSER,
+                    DBPASS,
+                    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+                );
+            }
+        } catch (Throwable $e) {
+            $this->fail('could not connect to the database: ' . $e->getMessage());
+        }
+
+        return $this->pdo;
+    }
+
+    private function sqlitePath(): string
+    {
+        $path = DBNAME;
+
+        return str_starts_with($path, '/') ? $path : BASE_PATH . '/' . ltrim($path, '/');
+    }
+
+    private function databaseExists(): bool
+    {
+        try {
+            if (DB_DRIVER === 'sqlite') {
+                return is_file($this->sqlitePath());
+            }
+
+            $stmt = $this->serverConnection()->prepare('SHOW DATABASES LIKE ?');
+            $stmt->execute([DBNAME]);
+
+            return (bool) $stmt->fetchColumn();
+        } catch (Throwable $e) {
+            $this->fail($e->getMessage());
+        }
+    }
+
+    private function ensureMigrationsTable(PDO $pdo): void
+    {
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS migrations (
+                id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                migration VARCHAR(255) NOT NULL,
+                executed TINYINT(1) NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY migrations_name_unique (migration)
+            )'
+        );
+    }
+
+    /** SQLite variant of the migrations table (INTEGER PRIMARY KEY). */
+    private function ensureMigrationsTablePortable(PDO $pdo): void
+    {
+        if (DB_DRIVER === 'sqlite') {
+            $pdo->exec(
+                'CREATE TABLE IF NOT EXISTS migrations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    migration TEXT NOT NULL UNIQUE,
+                    executed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )'
+            );
+
+            return;
+        }
+
+        $this->ensureMigrationsTable($pdo);
+    }
+
+    /* ---------------------------------------------------------------------
+     | Database commands
+     | ------------------------------------------------------------------ */
+
+    public function dbCreate(): void
+    {
+        try {
+            if (DB_DRIVER === 'sqlite') {
+                $pdo = $this->serverConnection();
+                $this->info("SQLite database ready at {$this->sqlitePath()}");
+            } else {
+                $server = $this->serverConnection();
+                $server->exec('CREATE DATABASE IF NOT EXISTS `' . DBNAME . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+                $this->info("MySQL database '" . DBNAME . "' is ready.");
+                $pdo = $this->pdo();
+            }
+
+            $this->ensureMigrationsTablePortable($pdo);
+            $this->success('Migrations table is in place.');
+        } catch (Throwable $e) {
+            $this->fail($e->getMessage());
+        }
+    }
+
+    public function dbDrop(): void
+    {
+        if (!$this->databaseExists()) {
+            $this->fail("database '" . DBNAME . "' does not exist.");
+        }
+
+        if (!$this->confirm("Drop the database '" . DBNAME . "'? This cannot be undone.")) {
+            $this->warn('Cancelled.');
+            return;
+        }
+
+        try {
+            if (DB_DRIVER === 'sqlite') {
+                $path = $this->sqlitePath();
+                if (is_file($path)) {
+                    unlink($path);
+                }
+            } else {
+                $this->serverConnection()->exec('DROP DATABASE `' . DBNAME . '`');
+            }
+
+            $this->success("Database '" . DBNAME . "' dropped.");
+        } catch (Throwable $e) {
+            $this->fail($e->getMessage());
+        }
+    }
+
+    public function dbMigrate(): void
+    {
+        if (!$this->databaseExists()) {
+            $this->warn("Database '" . DBNAME . "' does not exist, creating it.");
+            $this->dbCreate();
+        }
+
+        $pdo = $this->pdo();
+        $this->ensureMigrationsTablePortable($pdo);
+        $this->syncMigrationRecords($pdo);
+
+        $pending = $pdo
+            ->query('SELECT migration FROM migrations WHERE executed = 0 ORDER BY migration ASC')
+            ->fetchAll(PDO::FETCH_COLUMN);
+
+        if ($pending === []) {
+            $this->success('Nothing to migrate, the database is up to date.');
+            return;
+        }
+
+        foreach ($pending as $file) {
+            $path = BASE_PATH . '/app/migrations/' . $file;
+
+            if (!is_file($path)) {
+                $this->error("migration file '{$file}' is recorded but missing on disk.");
+                exit(1);
+            }
+
+            $this->info("Migrating: {$file}");
+
+            try {
+                $instance = $this->instantiateMigration($path);
+                $pdo->exec($instance->up());
+
+                $stmt = $pdo->prepare('UPDATE migrations SET executed = 1 WHERE migration = ?');
+                $stmt->execute([$file]);
+
+                $this->success('Migrated');
+            } catch (Throwable $e) {
+                $this->error("migration '{$file}' failed: " . $e->getMessage());
+                exit(1);
+            }
+        }
+
+        $this->success('All migrations ran successfully.');
+    }
+
+    public function migrateStatus(): void
+    {
+        if (!$this->databaseExists()) {
+            $this->fail("database '" . DBNAME . "' does not exist. Run db:create first.");
+        }
+
+        $pdo = $this->pdo();
+        $this->ensureMigrationsTablePortable($pdo);
+        $this->syncMigrationRecords($pdo);
+
+        $rows = $pdo->query('SELECT migration, executed FROM migrations ORDER BY migration ASC')->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($rows === []) {
+            $this->warn('No migrations found.');
+            return;
+        }
+
+        foreach ($rows as $row) {
+            $state = (int) $row['executed'] === 1
+                ? $this->colorText('Ran    ', self::GREEN)
+                : $this->colorText('Pending', self::YELLOW);
+
+            echo ' ' . $state . '  ' . $row['migration'] . PHP_EOL;
+        }
+    }
+
+    public function migrateRollback(): void
+    {
+        $pdo = $this->pdo();
+        $this->ensureMigrationsTablePortable($pdo);
+
+        $file = $pdo
+            ->query('SELECT migration FROM migrations WHERE executed = 1 ORDER BY id DESC LIMIT 1')
+            ->fetchColumn();
+
+        if ($file === false) {
+            $this->warn('There is nothing to roll back.');
+            return;
+        }
+
+        $this->rollbackMigration($pdo, (string) $file);
+    }
+
+    public function migrateReset(): void
+    {
+        $pdo = $this->pdo();
+        $this->ensureMigrationsTablePortable($pdo);
+
+        $files = $pdo
+            ->query('SELECT migration FROM migrations WHERE executed = 1 ORDER BY id DESC')
+            ->fetchAll(PDO::FETCH_COLUMN);
+
+        if ($files === []) {
+            $this->warn('There is nothing to roll back.');
+            return;
+        }
+
+        foreach ($files as $file) {
+            $this->rollbackMigration($pdo, (string) $file);
+        }
+    }
+
+    public function migrateRefresh(): void
+    {
+        $this->migrateReset();
+        $this->dbMigrate();
+    }
+
+    private function rollbackMigration(PDO $pdo, string $file): void
+    {
+        $path = BASE_PATH . '/app/migrations/' . $file;
+
+        if (!is_file($path)) {
+            $this->fail("migration file '{$file}' is missing on disk.");
+        }
+
+        $this->info("Rolling back: {$file}");
+
+        try {
+            $instance = $this->instantiateMigration($path);
+            $pdo->exec($instance->down());
+
+            $stmt = $pdo->prepare('UPDATE migrations SET executed = 0 WHERE migration = ?');
+            $stmt->execute([$file]);
+
+            $this->success('Rolled back');
+        } catch (Throwable $e) {
+            $this->fail("rollback of '{$file}' failed: " . $e->getMessage());
+        }
+    }
+
+    public function dbSeed(): void
+    {
+        $directory = BASE_PATH . '/app/seeders';
+
+        if (!is_dir($directory)) {
+            $this->warn('No seeders directory found.');
+            return;
+        }
+
+        $files = glob($directory . '/*.php') ?: [];
+        sort($files);
+
+        if ($files === []) {
+            $this->warn('No seeders found.');
+            return;
+        }
+
+        $pdo = $this->pdo();
+
+        foreach ($files as $file) {
+            require_once $file;
+
+            $class = 'App\\Seeders\\' . basename($file, '.php');
+
+            if (!class_exists($class)) {
+                $this->warn("skipping '" . basename($file) . "': class {$class} not found.");
+                continue;
+            }
+
+            $this->info('Seeding: ' . basename($file));
+            $this->success((new $class())->run($pdo));
+        }
+    }
+
+    /** Record migrations that exist on disk but not yet in the database. */
+    private function syncMigrationRecords(PDO $pdo): void
+    {
+        $files = $this->migrationFiles();
+
+        if ($files === []) {
+            return;
+        }
+
+        $known = $pdo->query('SELECT migration FROM migrations')->fetchAll(PDO::FETCH_COLUMN);
+        $insert = $pdo->prepare('INSERT INTO migrations (migration, executed) VALUES (?, 0)');
+
+        foreach ($files as $file) {
+            if (!in_array($file, $known, true)) {
+                $insert->execute([$file]);
+            }
+        }
+    }
+
+    /** @return array<int, string> */
+    private function migrationFiles(): array
+    {
+        $files = glob(BASE_PATH . '/app/migrations/*.php') ?: [];
+        $files = array_map('basename', $files);
+        sort($files);
+
+        return array_values($files);
+    }
+
+    private function instantiateMigration(string $path): object
+    {
+        require_once $path;
+
+        $contents = (string) file_get_contents($path);
+
+        if (!preg_match('/namespace\s+([^;]+);/', $contents, $ns)) {
+            $this->fail("no namespace found in {$path}");
+        }
+
+        if (!preg_match('/class\s+([A-Za-z0-9_]+)/', $contents, $class)) {
+            $this->fail("no class found in {$path}");
+        }
+
+        $fqcn = trim($ns[1]) . '\\' . trim($class[1]);
+
+        if (!class_exists($fqcn)) {
+            $this->fail("class {$fqcn} could not be loaded from {$path}");
+        }
+
+        return new $fqcn();
+    }
+
+    /* ---------------------------------------------------------------------
+     | Scaffolding
+     | ------------------------------------------------------------------ */
+
+    public function makeController(?string $name): void
+    {
+        $className = $this->classFromName($name, 'Controller');
+        $path = BASE_PATH . '/app/controllers/' . $className . '.php';
+
+        if (is_file($path)) {
+            $this->fail("controller '{$className}' already exists.");
+        }
+
+        $viewName = lcfirst($className);
+
+        $template = <<<PHP
+<?php
+
+namespace Controller;
+
+defined('BASE_PATH') OR exit('Access Denied!');
+
+/**
+ * {$className} controller
+ */
+class {$className} extends Controller
+{
+    public function index(): void
+    {
+        \$this->view('{$viewName}', ['title' => '{$className}']);
+    }
+}
+
+PHP;
+
+        $this->writeFile($path, $template, "Controller {$className} created at app/controllers/{$className}.php");
+        $this->warn("Create the matching view: app/views/{$viewName}.view.php");
+    }
+
+    public function makeModel(?string $name): void
+    {
+        $className = $this->classFromName($name, 'Model');
+        $path = BASE_PATH . '/app/models/' . $className . '.php';
+
+        if (is_file($path)) {
+            $this->fail("model '{$className}' already exists.");
+        }
+
+        $table = $this->pluralize(strtolower($className));
+
+        $template = <<<PHP
+<?php
+
+namespace App\Models;
+
+defined('BASE_PATH') OR exit('Access Denied!');
+
+/**
+ * {$className} model
+ */
+class {$className}
+{
+    use Model;
+
+    protected string \$table = '{$table}';
+
+    protected array \$allowedColumns = [];
+
+    public function validate(array \$data): bool
+    {
+        \$this->errors = [];
+
+        // Add validation rules here.
+
+        return \$this->errors === [];
+    }
+}
+
+PHP;
+
+        $this->writeFile($path, $template, "Model {$className} created at app/models/{$className}.php");
+    }
+
+    /**
+     * Create a migration file.
+     *
+     * @param array<int, string> $args Table name, followed by column:type pairs.
+     */
+    public function makeMigration(array $args): void
+    {
+        $tableArg = $args[0] ?? null;
+
+        if ($tableArg === null || $tableArg === '') {
+            $this->fail('please provide a table name, e.g. make:migration posts title:string');
+        }
+
+        $operation = 'create';
+
+        if (stripos($tableArg, 'alter:') === 0) {
+            $operation = 'alter';
+            $tableArg = substr($tableArg, strlen('alter:'));
+        }
+
+        $table = strtolower($tableArg);
+
+        if (!preg_match('/^[a-z][a-z0-9_]*$/', $table)) {
+            $this->fail("'{$table}' is not a valid table name.");
+        }
+
+        if ($operation === 'create' && glob(BASE_PATH . "/app/migrations/*_create_{$table}_table.php")) {
+            $this->fail("a create migration for '{$table}' already exists. Use alter:{$table} to change it.");
+        }
+
+        $className = ($operation === 'create' ? 'Create' : 'Alter') . ucfirst($table) . 'Table';
+
+        // Two migrations created in the same second must not collide.
+        $timestamp = date('Y_m_d_His');
+        $offset = 0;
+
+        while (glob(BASE_PATH . "/app/migrations/{$timestamp}_*.php")) {
+            $timestamp = date('Y_m_d_His', time() + ++$offset);
+        }
+
+        $filename = $timestamp . "_{$operation}_{$table}_table.php";
+        $path = BASE_PATH . '/app/migrations/' . $filename;
+
+        [$up, $down] = $this->buildMigrationSql($operation, $table, array_slice($args, 1));
+
+        $template = <<<PHP
+<?php
+
+namespace App\Migrations;
+
+defined('BASE_PATH') OR exit('Access Denied!');
+
+class {$className}
+{
+    public function up(): string
+    {
+        return <<<'SQL'
+{$up}
+SQL;
+    }
+
+    public function down(): string
+    {
+        return <<<'SQL'
+{$down}
+SQL;
+    }
+}
+
+PHP;
+
+        $this->writeFile($path, $template, "Migration created at app/migrations/{$filename}");
+        $this->info('Run it with: php sh db:migrate');
+    }
+
+
+    /**
+     * Build the up()/down() SQL for a migration, in the dialect of the
+     * configured driver.
+     *
+     * @param array<int, string> $definitions Column definitions such as "title:string".
+     * @return array{0: string, 1: string} [up, down]
+     */
+    private function buildMigrationSql(string $operation, string $table, array $definitions): array
+    {
+        $sqlite = DB_DRIVER === 'sqlite';
+
+        $columns = [];      // "name TYPE ..." fragments
+        $indexes = [];      // ['column' => string, 'unique' => bool]
+        $foreignKeys = [];  // MySQL table level constraints
+        $names = [];        // added column names, for the down() of an alter
+
+        foreach ($definitions as $definition) {
+            if (!str_contains($definition, ':')) {
+                $this->fail("invalid column definition '{$definition}'. Use name:type");
+            }
+
+            $parts = explode(':', $definition);
+            $column = (string) array_shift($parts);
+            $type = strtolower((string) array_shift($parts));
+
+            $options = [];
+            $extra = null;
+
+            foreach ($parts as $part) {
+                $lower = strtolower(trim($part));
+
+                if ($lower === 'unique' || $lower === 'index') {
+                    $options[$lower] = true;
+                } elseif ($extra === null) {
+                    $extra = trim($part);
+                }
+            }
+
+            if (!preg_match('/^[a-z][a-z0-9_]*$/', $column)) {
+                $this->fail("'{$column}' is not a valid column name.");
+            }
+
+            $names[] = $column;
+            $reference = null;
+
+            if ($extra !== null && $type === 'integer') {
+                if (!preg_match('/^[a-z][a-z0-9_]*$/', $extra)) {
+                    $this->fail("'{$extra}' is not a valid foreign table name.");
+                }
+
+                if ($extra === $table) {
+                    $this->fail("'{$column}' cannot reference its own table.");
+                }
+
+                $reference = $extra;
+            }
+
+            switch ($type) {
+                case 'string':
+                    $sql = $sqlite ? 'TEXT NOT NULL' : 'VARCHAR(255) NOT NULL';
+                    break;
+
+                case 'text':
+                    $sql = 'TEXT NOT NULL';
+                    break;
+
+                case 'integer':
+                    if ($sqlite) {
+                        $sql = 'INTEGER NOT NULL';
+                        if ($reference !== null) {
+                            $sql .= " REFERENCES {$reference}(id) ON DELETE CASCADE";
+                        }
+                    } else {
+                        $sql = 'INT NOT NULL';
+                        if ($reference !== null) {
+                            $foreignKeys[] = "FOREIGN KEY ({$column}) REFERENCES {$reference}(id) ON DELETE CASCADE";
+                        }
+                    }
+                    break;
+
+                case 'boolean':
+                    $sql = $sqlite ? 'INTEGER NOT NULL DEFAULT 0' : 'TINYINT(1) NOT NULL DEFAULT 0';
+                    break;
+
+                case 'datetime':
+                    $sql = $sqlite ? 'TEXT NOT NULL' : 'DATETIME NOT NULL';
+                    break;
+
+                case 'float':
+                    $sql = $sqlite ? 'REAL NOT NULL' : 'FLOAT NOT NULL';
+                    break;
+
+                case 'double':
+                    $sql = $sqlite ? 'REAL NOT NULL' : 'DOUBLE NOT NULL';
+                    break;
+
+                case 'enum':
+                    $values = array_map(
+                        static fn (string $value): string => "'" . trim($value) . "'",
+                        explode(';', $extra ?? 'yes;no')
+                    );
+
+                    $sql = $sqlite
+                        ? 'TEXT NOT NULL CHECK (' . $column . ' IN (' . implode(', ', $values) . '))'
+                        : 'ENUM(' . implode(', ', $values) . ') NOT NULL';
+                    break;
+
+                default:
+                    $this->fail("unknown column type '{$type}'.");
+            }
+
+            $columns[] = "{$column} {$sql}";
+
+            if (isset($options['unique'])) {
+                $indexes[] = ['column' => $column, 'unique' => true];
+            } elseif (isset($options['index'])) {
+                $indexes[] = ['column' => $column, 'unique' => false];
+            }
+        }
+
+        if ($operation === 'create') {
+            $down = "DROP TABLE IF EXISTS {$table};";
+
+            if ($sqlite) {
+                $unique = array_map(
+                    static fn (array $index): string => "UNIQUE ({$index['column']})",
+                    array_filter($indexes, static fn (array $index): bool => $index['unique'])
+                );
+
+                // SQLite only accepts table constraints after every column.
+                $tableBody = array_merge(
+                    ['id INTEGER PRIMARY KEY AUTOINCREMENT'],
+                    $columns,
+                    [
+                        'created_at TEXT DEFAULT CURRENT_TIMESTAMP',
+                        'updated_at TEXT DEFAULT CURRENT_TIMESTAMP',
+                        'deleted_at TEXT DEFAULT NULL',
+                    ],
+                    $unique
+                );
+
+                $up = "CREATE TABLE {$table} (\n    " . implode(",\n    ", $tableBody) . "\n);";
+                $up .= $this->sqliteIndexStatements($table, $indexes);
+
+                return [$up, $down];
+            }
+
+            $tableBody = array_merge(
+                ['id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY'],
+                $columns,
+                $foreignKeys,
+                array_map(
+                    static fn (array $index): string => $index['unique']
+                        ? "UNIQUE KEY {$index['column']}_unique ({$index['column']})"
+                        : "INDEX {$index['column']}_index ({$index['column']})",
+                    $indexes
+                ),
+                [
+                    'created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                    'updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
+                    'deleted_at TIMESTAMP NULL DEFAULT NULL',
+                ]
+            );
+
+            $up = "CREATE TABLE {$table} (\n    " . implode(",\n    ", $tableBody)
+                . "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+
+            return [$up, $down];
+        }
+
+        if ($sqlite) {
+            // SQLite can only add columns, so each change is its own statement.
+            $statements = array_map(
+                static fn (string $column): string => "ALTER TABLE {$table} ADD COLUMN {$column};",
+                $columns
+            );
+
+            $indexStatements = $this->sqliteIndexStatements($table, $indexes, true);
+
+            if ($indexStatements !== '') {
+                $statements[] = ltrim($indexStatements, "\n");
+            }
+
+            // Indexes must go before their columns.
+            $down = '';
+
+            foreach ($indexes as $index) {
+                $down .= 'DROP INDEX IF EXISTS ' . $this->sqliteIndexName($table, $index) . ";\n";
+            }
+
+            foreach ($names as $column) {
+                $down .= "ALTER TABLE {$table} DROP COLUMN {$column};\n";
+            }
+
+            return [implode("\n", $statements), rtrim($down)];
+        }
+
+        $drops = array_map(
+            static fn (string $column): string => 'DROP COLUMN ' . $column,
+            $names
+        );
+        $down = "ALTER TABLE {$table}\n    " . implode(",\n    ", $drops) . ';';
+
+        $additions = array_map(
+            static fn (string $definition): string => 'ADD ' . $definition,
+            array_merge($columns, $foreignKeys)
+        );
+
+        foreach ($indexes as $index) {
+            $additions[] = $index['unique']
+                ? "ADD UNIQUE KEY {$index['column']}_unique ({$index['column']})"
+                : "ADD INDEX {$index['column']}_index ({$index['column']})";
+        }
+
+        $up = "ALTER TABLE {$table}\n    " . implode(",\n    ", $additions) . ';';
+
+        return [$up, $down];
+    }
+
+    /**
+     * Index statements for SQLite, which cannot declare plain indexes inside
+     * CREATE TABLE. Unique keys are inline constraints on create, but an ALTER
+     * has to add them as separate unique indexes.
+     */
+    private function sqliteIndexStatements(string $table, array $indexes, bool $includeUnique = false): string
+    {
+        $sql = '';
+
+        foreach ($indexes as $index) {
+            if ($index['unique'] && !$includeUnique) {
+                continue;
+            }
+
+            $kind = $index['unique'] ? 'CREATE UNIQUE INDEX' : 'CREATE INDEX';
+            $name = $this->sqliteIndexName($table, $index);
+
+            $sql .= "\n{$kind} {$name} ON {$table} ({$index['column']});";
+        }
+
+        return $sql;
+    }
+
+    private function sqliteIndexName(string $table, array $index): string
+    {
+        return $table . '_' . $index['column'] . ($index['unique'] ? '_unique' : '_index');
+    }
+
+    /* ---------------------------------------------------------------------
+     | Helpers
+     | ------------------------------------------------------------------ */
+
+    private function writeFile(string $path, string $contents, string $successMessage): void
+    {
+        if (file_put_contents($path, $contents) === false) {
+            $this->fail("could not write {$path}");
+        }
+
+        $this->success($successMessage);
+    }
+
+    /** Normalise a user supplied name to a StudlyCase class name. */
+    private function classFromName(?string $name, string $label): string
+    {
+        if ($name === null || trim($name) === '') {
+            $this->fail("please provide a {$label} name.");
+        }
+
+        if (!preg_match('/^[A-Za-z][A-Za-z0-9_-]*$/', $name)) {
+            $this->fail("'{$name}' is not a valid {$label} name.");
+        }
+
+        return str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $name)));
+    }
+
+    public function singularize(string $word): string
+    {
         $irregular = [
-            'people' => 'person',
-            'men' => 'man',
-            'women' => 'woman',
-            'children' => 'child',
-            'teeth' => 'tooth',
-            'feet' => 'foot',
-            'mice' => 'mouse',
-            'geese' => 'goose',
-            'databases' => 'database'
+            'people'    => 'person',
+            'men'       => 'man',
+            'women'     => 'woman',
+            'children'  => 'child',
+            'teeth'     => 'tooth',
+            'feet'      => 'foot',
+            'mice'      => 'mouse',
+            'geese'     => 'goose',
+            'databases' => 'database',
         ];
 
-        // Check for irregular words
-        if (isset($irregular[strtolower($word)])) {
-            return ucfirst($irregular[strtolower($word)]);
+        $lower = strtolower($word);
+
+        if (isset($irregular[$lower])) {
+            return ucfirst($irregular[$lower]);
         }
 
-        // Common plural rules
-        if (preg_match('/(oes|ses|xes|ches|shes|zes)$/i', $word)) {
-            return substr($word, 0, -2);
+        foreach (['oes' => 2, 'ses' => 2, 'xes' => 2, 'ches' => 2, 'shes' => 2, 'zes' => 2] as $suffix => $trim) {
+            if (str_ends_with($lower, $suffix)) {
+                return ucfirst(substr($word, 0, -$trim));
+            }
         }
-        if (preg_match('/(ies)$/i', $word)) {
-            return substr($word, 0, -3) . 'y';
+
+        if (str_ends_with($lower, 'ies')) {
+            return ucfirst(substr($word, 0, -3) . 'y');
         }
-        if (preg_match('/(s)$/i', $word) && !preg_match('/(ss)$/i', $word)) {
-            return substr($word, 0, -1);
+
+        if (str_ends_with($lower, 's') && !str_ends_with($lower, 'ss')) {
+            return ucfirst(substr($word, 0, -1));
         }
 
         return ucfirst($word);
     }
 
-    private function pluralize($word)
+    public function pluralize(string $word): string
     {
-        // Basic irregular words
         $irregular = [
-            'person' => 'people',
-            'man' => 'men',
-            'woman' => 'women',
-            'child' => 'children',
-            'tooth' => 'teeth',
-            'foot' => 'feet',
-            'mouse' => 'mice',
-            'goose' => 'geese',
-            'database' => 'databases'
+            'person'   => 'people',
+            'man'      => 'men',
+            'woman'    => 'women',
+            'child'    => 'children',
+            'tooth'    => 'teeth',
+            'foot'     => 'feet',
+            'mouse'    => 'mice',
+            'goose'    => 'geese',
+            'database' => 'databases',
         ];
 
-        // Check for irregular words
-        if (isset($irregular[strtolower($word)])) {
-            return $irregular[strtolower($word)];
+        $lower = strtolower($word);
+
+        if (isset($irregular[$lower])) {
+            return $irregular[$lower];
         }
 
-        // Common plural rules
         if (preg_match('/(ch|sh|x|s|z)$/i', $word)) {
             return $word . 'es';
         }
-        if (preg_match('/(y)$/i', $word) && !preg_match('/(ay|ey|iy|oy|uy)$/i', $word)) {
+
+        if (preg_match('/([^aeiou])y$/i', $word)) {
             return substr($word, 0, -1) . 'ies';
         }
 
         return $word . 's';
     }
 
-
-    public function colorText($text, $colorCode)
+    public function help(): void
     {
-        return "\033[" . $colorCode . "m" . $text . "\033[0m";
+        echo <<<TXT
 
-        /** USAGE:
-         * echo colorText("Success! Controller created.", "32") . "\n";
-        *  echo colorText("Error! Something went wrong.", "31") . "\n";
-        *  echo colorText("Warning! Check your input.", "33") . "\n";
-         */
+Sh v{$this->version} - command line tool
+
+Database
+  db:create            Create the configured database and the migrations table
+  db:drop              Drop the configured database (asks for confirmation)
+  db:migrate           Run all pending migrations
+  db:seed              Run the seeders in app/seeders
+  migrate:status       Show which migrations have run
+  migrate:rollback     Roll back the most recent migration
+  migrate:reset        Roll back every migration
+  migrate:refresh      Roll back everything and migrate again
+
+Scaffolding
+  make:controller Name            Create app/controllers/Name.php
+  make:model Name                 Create app/models/Name.php
+  make:migration table col:type   Create a migration, e.g.
+                                    make:migration posts title:string body:text user_id:integer:users
+                                    make:migration alter:posts published:boolean
+
+Column types
+  string | text | integer | boolean | datetime | float | double | enum
+  Options: add "unique" or "index", e.g. email:string:unique
+
+TXT;
     }
-
-
-    private function controller($name = null)
-    {
-        if(!$name) {
-            echo $this->colorText("\nWarning: Please provide a Controller name", "33") . "\n";
-            die();
-        }
-
-        // Convert name to PascalCase (if not already)
-        $className = ucfirst($name);
-
-        // Define the file path
-        $controllerPath = CPATH . "app" . DS . "controllers" . DS . "{$className}.php";
-
-        // Check if the file already exists
-        if (file_exists($controllerPath)) {
-            echo $this->colorText("\nWarning: Controller '{$className}.php' already exists!", "33") . "\n";
-            die();
-        }
-
-
-        $controllerTemplate = <<<PHP
-        <?php 
-        
-        namespace Controller;
-        
-        defined('ROOTPATH') OR exit('Access Denied!');
-        
-        /**
-         * {$className} class
-         */
-        class {$className} extends Controller
-        {
-        
-            public function index()
-            {
-                \$this->view('{$name}');
-            }
-        
-        }
-        PHP;
-
-        // Attempt to create the file
-        if (file_put_contents($controllerPath, $controllerTemplate) !== false) {
-            echo $this->colorText("\nSuccess: Controller '{$className}.php' has been created successfully!", "32") . "\n";
-        } else {
-            echo $this->colorText("\nError: Failed to create controller file!", "31") . "\n";
-            die();
-        }
-
-
-    }
-
-    private function model($name = null)
-    {
-        
-        if(!$name) {
-            echo $this->colorText("\nWarning: Please provide a Model name", "33") . "\n";
-            die();
-        }
-
-        // Ensure class name starts with a letter
-        if (!ctype_alpha($name[0])) {
-            echo $this->colorText("\nWarning: Model name must start with a letter.", "31") . "\n";
-            die();
-        }
-
-        // Convert name to singular PascalCase
-        $className = ucfirst(rtrim($name, 's')); // Removes trailing 's' if present
-
-        // Define the file path
-        $modelPath = CPATH . "app" . DS . "models" . DS . "{$className}.php";
-
-        // Check if the file already exists
-        if (file_exists($modelPath)) {
-            echo $this->colorText("\nWarning: Model '{$className}' already exists!", "33") . "\n";
-            die();
-        }
-
-        $tableName = strtolower($className) . 's';
-
-        $modelTemplate = <<<PHP
-        <?php
-        
-        namespace App\Models;
-        
-        defined('ROOTPATH') OR exit('Access Denied!');
-        
-        /**
-         * {$className} Model
-         */
-        class {$className}
-        {
-            use Model;
-            use Database;
-        
-            protected \$table = '{$tableName}';
-            protected \$allowedColumns = [];
-        
-            /**
-             * Find a record by ID
-             */
-            public function findById(\$id)
-            {
-                \$sql = "SELECT * FROM \$this->table WHERE id = :id LIMIT 1";
-                \$result = \$this->read(\$sql, ['id' => \$id]);
-                return \$result ? \$result[0] : false;
-            }
-        
-            /**
-             * Find records by a condition
-             */
-            public function findWhere(\$column, \$value)
-            {
-                \$sql = "SELECT * FROM \$this->table WHERE \$column = :value";
-                return \$this->read(\$sql, ['value' => \$value]);
-            }
-        
-            /**
-             * Insert a new record
-             */
-            public function insert(\$data)
-            {
-                \$keys = array_keys(\$data);
-                \$columns = implode(", ", \$keys);
-                \$placeholders = ":" . implode(", :", \$keys);
-        
-                \$sql = "INSERT INTO \$this->table (\$columns) VALUES (\$placeholders)";
-                return \$this->write(\$sql, \$data);
-            }
-        
-            /**
-             * Update a record by ID
-             */
-            public function update(\$id, \$data)
-            {
-                \$setPart = "";
-                foreach (\$data as \$key => \$value) {
-                    \$setPart .= "\$key = :\$key, ";
-                }
-                \$setPart = rtrim(\$setPart, ", ");
-                
-                \$sql = "UPDATE \$this->table SET \$setPart WHERE id = :id";
-                \$data['id'] = \$id;
-        
-                return \$this->write(\$sql, \$data);
-            }
-        
-            /**
-             * Delete a record by ID
-             */
-            public function deleteOne(\$id)
-            {
-                \$sql = "DELETE FROM \$this->table WHERE id = :id";
-                return \$this->write(\$sql, ['id' => \$id]);
-            }
-        
-            /**
-             * Delete all records
-             */
-            public function deleteAll()
-            {
-                \$sql = "DELETE FROM \$this->table";
-                return \$this->write(\$sql);
-            }
-        
-            /**
-             * Count total records
-             */
-            public function count()
-            {
-                \$sql = "SELECT COUNT(*) AS total FROM \$this->table";
-                \$result = \$this->read(\$sql);
-                return \$result ? \$result[0]->total : 0;
-            }
-        
-            /**
-             * Get the first record
-             */
-            public function first()
-            {
-                \$sql = "SELECT * FROM \$this->table ORDER BY id ASC LIMIT 1";
-                \$result = \$this->read(\$sql);
-                return \$result ? \$result[0] : false;
-            }
-        
-            /**
-             * Get the last record
-             */
-            public function last()
-            {
-                \$sql = "SELECT * FROM \$this->table ORDER BY id DESC LIMIT 1";
-                \$result = \$this->read(\$sql);
-                return \$result ? \$result[0] : false;
-            }
-        
-            /**
-             * Check if a record exists
-             */
-            public function exists(\$column, \$value)
-            {
-                \$sql = "SELECT COUNT(*) AS count FROM \$this->table WHERE \$column = :value";
-                \$result = \$this->read(\$sql, ['value' => \$value]);
-                
-                return \$result && \$result[0]->count > 0;
-            }
-        }
-        PHP;
-
-        // Attempt to create the file
-        if (file_put_contents($modelPath, $modelTemplate) !== false) {
-            echo $this->colorText("\nSuccess: Model '{$className}' has been created successfully!", "32") . "\n";
-        } else {
-            echo $this->colorText("\nError: Failed to create Model!", "31") . "\n";
-            die();
-        }
-
-
-    }
-
-    private function migration($args = [])
-    {
-        // Check if at least the table name is provided.
-        if (!isset($args[2])) {
-            echo $this->colorText("\nWarning: Please provide a table name", "33") . "\n";
-            die();
-        }
-
-          // Ensure database exists before proceeding
-        if (!$this->databaseExists(DBNAME)) {
-            echo $this->colorText("\nWarning: Database '" . DBNAME . "' does not exist!", "33") . "\n";
-            echo "Would you like to create it now? (yes/no): ";
-
-            $handle = fopen("php://stdin", "r");
-            $response = trim(fgets($handle));
-
-            if (strtolower($response) === 'yes') {
-                $this->createDatabase();
-            } else {
-                echo $this->colorText("\nError: Migration aborted. Database must be created first!", "31") . "\n";
-                die();
-            }
-        }
-
-
-        // Determine the operation (create or alter) and get the actual table name.
-        $operation = "create"; // default is create
-        $tableArg = $args[2];
-        if (stripos($tableArg, "alter:") === 0) {
-            $operation = "alter";
-            // Remove "alter:" prefix to get the table name.
-            $tableArg = substr($tableArg, strlen("alter:"));
-        }
-        $tableName = strtolower($tableArg);
-
-        $className = "Create".$this->singularize($tableArg)."Table";
-
-        $operation === "alter" ? $className = "Alter".$this->singularize($tableArg)."Table" : $className;
-
-        // Set the migrations folder path.
-        $migrationPath = CPATH . "app" . DS . "migrations";
-
-        // If operation is "create", check for duplicate creation migrations.
-        if ($operation === "create") {
-            $existing = glob($migrationPath . DS . "*_create_{$tableName}_table.php");
-            if (count($existing) > 0) {
-                echo $this->colorText("\nError: Migration for table '{$tableName}' already exists.", "31") . "\n";
-                echo "'make:migration alter:{$tableName} ...' to modify the table.\n";
-                die();
-            }
-        }
-
-        // Generate filename based on operation.
-        if ($operation === "create") {
-            $filename = date('Ymd_His') . "_create_{$tableName}_table.php";
-        } else {
-            $filename = date('Ymd_His') . "_alter_{$tableName}_table.php";
-        }
-        $filepath = $migrationPath . DS . $filename;
-
-        // Default columns for creation migration.
-        $defaultColumns = [
-            "id INT AUTO_INCREMENT PRIMARY KEY",
-            "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
-            "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
-            "deleted_at TIMESTAMP NULL DEFAULT NULL"
-        ];
-
-        // Initialize an array to hold column definitions.
-        $columns = [];
-
-        // Parse additional columns if provided (starting from index 3).
-        if (count($args) > 3) {
-            for ($i = 3; $i < count($args); $i++) {
-                $columnParts = explode(":", $args[$i]);
-                if (count($columnParts) >= 2) {
-                    [$columnName, $columnType] = $columnParts;
-                    $foreignTable = $columnParts[2] ?? null;
-
-                    // Prevent self-referencing foreign keys.
-                    if ($foreignTable && $foreignTable === $tableName) {
-                        echo $this->colorText("\nError: '$columnName' cannot reference the same table '$tableName'!", "31") . "\n";
-                        die();
-                    }
-
-                    switch (strtolower($columnType)) {
-                        case "string":
-                            $columns[] = "$columnName VARCHAR(255) NOT NULL";
-                            break;
-                        case "text":
-                            $columns[] = "$columnName TEXT NOT NULL";
-                            break;
-                        case "integer":
-                            $columns[] = "$columnName INT NOT NULL";
-                            if ($foreignTable) {
-                                $columns[] = "FOREIGN KEY ($columnName) REFERENCES $foreignTable(id) ON DELETE CASCADE";
-                            }
-                            break;
-                        case "boolean":
-                            $columns[] = "$columnName TINYINT(1) NOT NULL DEFAULT 0";
-                            break;
-                        case "datetime":
-                            $columns[] = "$columnName DATETIME NOT NULL";
-                            break;
-                        case "float":
-                            $columns[] = "$columnName FLOAT NOT NULL";
-                            break;
-                        case "double":
-                            $columns[] = "$columnName DOUBLE NOT NULL";
-                            break;
-                        case "enum":
-                            // If a foreign table is given here, ignore it for enums.
-                            $enumValues = isset($columnParts[2]) ? str_replace(";", ", ", $columnParts[2]) : "'yes', 'no'";
-                            $columns[] = "$columnName ENUM($enumValues) NOT NULL";
-                            break;
-                        default:
-                            echo $this->colorText("\nWarning: Unknown column type '{$columnType}'", "33") . "\n";
-                            die();
-                    }
-
-                    // Check for unique or index constraints.
-                    if (in_array("unique", $columnParts)) {
-                        $columns[] = "UNIQUE ($columnName)";
-                    }
-                    if (in_array("index", $columnParts)) {
-                        $columns[] = "INDEX ($columnName)";
-                    }
-                } else {
-                    echo $this->colorText("\nWarning: Invalid column format for '{$args[$i]}'", "33") . "\n";
-                    die();
-                }
-            }
-        }
-
-        // For creation migrations, add default columns.
-        if ($operation === "create") {
-            $columns = array_merge($columns, $defaultColumns);
-            $sql = "CREATE TABLE {$tableName} (\n    " . implode(",\n    ", $columns) . "\n);";
-        } else {
-            $alterQueries = [];
-            foreach ($columns as $column) {
-                $alterQueries[] = "ADD " . $column;
-            }
-            $sql = "ALTER TABLE {$tableName} \n    " . implode(",\n    ", array_merge($alterQueries, $foreignKeys)) . ";";
-        }
-
-
-        // Create migration file content.
-        $migrationTemplate = <<<PHP
-        <?php
-
-        namespace App\Migrations;
-
-        defined('ROOTPATH') OR exit('Access Denied!');
-
-        class {$className}
-        {
-            public function up()
-            {
-                return "{$sql}";
-            }
-
-            public function down()
-            {
-                return "DROP TABLE IF EXISTS {$tableName};";
-            }
-        }
-        PHP;
-
-
-        try {
-            $pdo = new PDO("mysql:host=" . DBHOST . ";dbname=" . DBNAME, DBUSER, DBPASS);
-            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    
-            // Check if migration already exists in the database
-            $stmt = $pdo->prepare("SELECT COUNT(*) FROM migrations WHERE migration = ?");
-            $stmt->execute([$filename]);
-            $exists = $stmt->fetchColumn();
-    
-            if (!$exists) {
-                // Insert the migration into the migrations table
-                $stmt = $pdo->prepare("INSERT INTO migrations (migration) VALUES (?)");
-                $stmt->execute([$filename]);
-                echo $this->colorText("\nSuccess: Migration '{$filename}' recorded in database!", "32") . "\n";
-            }
-    
-    
-        } catch (PDOException $e) {
-            echo $this->colorText("\nError: " . $e->getMessage(), "31") . "\n";
-            die();
-        }
-
-
-        // Create the migration file.
-        if (file_put_contents($filepath, $migrationTemplate) !== false) {
-            echo $this->colorText("\nSuccess: Migration '{$filename}' has been created successfully!", "32") . "\n";
-        } else {
-            echo $this->colorText("\nError: Failed to create migration file!", "31") . "\n";
-            die();
-        }
-    }
-
-    public function createDatabase(){
-
-        $configFile = CPATH. "app" . DS . "core" . DS . "config.php";
-        $currentDbName = DBNAME;
-        echo $this->colorText("\nCurrent database name: '$currentDbName'", "33") . "\n";
-        echo "Do you want to use this database? (yes/no): ";
-        
-        $handle = fopen("php://stdin", "r");
-        $response = trim(fgets($handle));
-    
-        if (strtolower($response) === 'no') {
-            echo "Enter new database name: ";
-            $newDbName = trim(fgets($handle));
-    
-            if (!$newDbName) {
-                echo $this->colorText("\nError: Database name cannot be empty!", "31") . "\n";
-                die();
-            }
-    
-            // Update DBNAME in the config file
-            $configContents = file_get_contents($configFile);
-            $configContents = preg_replace(
-                "/define\('DBNAME', '.*?'\);/",
-                "define('DBNAME', '$newDbName');",
-                $configContents
-            );
-    
-            file_put_contents($configFile, $configContents);
-            echo $this->colorText("\nSuccess: Database name updated in config file!", "32") . "\n";
-    
-            $currentDbName = $newDbName;
-
-            try {
-                $pdo = new PDO("mysql:host=" . DBHOST, DBUSER, DBPASS);
-                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                $sql = "CREATE DATABASE IF NOT EXISTS `$currentDbName`";
-                $pdo->exec($sql);
-    
-                $pdo = new PDO("mysql:host=" . DBHOST . ";dbname=" . $currentDbName, DBUSER, DBPASS);
-                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    
-                // Ensure the migrations table exists
-                $sql = "CREATE TABLE IF NOT EXISTS migrations (
-                    id INT AUTO_INCREMENT PRIMARY KEY,
-                    migration VARCHAR(255) NOT NULL,
-                    executed BOOLEAN NOT NULL DEFAULT 0,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )";
-                $pdo->exec($sql);
-
-                $migrationPath = CPATH . "app" . DS . "migrations" . DS;
-                $files = array_diff(scandir($migrationPath), ['.', '..']);
-                if(is_dir($migrationPath) && !empty($files)){
-                    natsort($files);
-                    foreach ($files as $file) {
-                        $sql = "INSERT INTO migrations (migration) VALUES ('$file')";
-                        $pdo->exec($sql);
-                    }
-                }
-                
-                echo $this->colorText("\nSuccess: Database '$currentDbName' created successfully!", "32") . "\n";
-                return;
-            } catch (PDOException $e) {
-                echo $this->colorText("\nError: " . $e->getMessage(), "31") . "\n";
-                die();
-            }
-
-        }elseif (strtolower($response) === 'yes'){
-
-            try {
-                $pdo = new PDO("mysql:host=" . DBHOST, DBUSER, DBPASS);
-                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                $sql = "CREATE DATABASE IF NOT EXISTS `$currentDbName`";
-                $pdo->exec($sql);
-    
-                $pdo = new PDO("mysql:host=" . DBHOST . ";dbname=" . $currentDbName, DBUSER, DBPASS);
-                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    
-                // Ensure the migrations table exists
-                $sql = "CREATE TABLE IF NOT EXISTS migrations (
-                    id INT AUTO_INCREMENT PRIMARY KEY,
-                    migration VARCHAR(255) NOT NULL,
-                    executed BOOLEAN NOT NULL DEFAULT 0,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )";
-                $pdo->exec($sql);
-
-                $migrationPath = CPATH . "app" . DS . "migrations" . DS;
-                $files = array_diff(scandir($migrationPath), ['.', '..']);
-                if(is_dir($migrationPath) && !empty($files)){
-                    natsort($files);
-                    foreach ($files as $file) {
-                        $sql = "INSERT INTO migrations (migration) VALUES ('$file')";
-                        $pdo->exec($sql);
-                    }
-                }
-                
-                echo $this->colorText("\nSuccess: Database '$currentDbName' created successfully!", "32") . "\n";
-                return;
-            } catch (PDOException $e) {
-                echo $this->colorText("\nError: " . $e->getMessage(), "31") . "\n";
-                die();
-            }
-        }else {
-            echo $this->colorText("\nError: Invalid response. Aborting...", "31") . "\n";
-            die();
-        }
-        
-
-
-    }
-
-    public function make($command)
-    {
-        if (!isset($command[2])) {
-            echo $this->colorText("\nError: Missing argument. Usage: make:tool {name}", "31") . "\n";
-            die();
-        }
-
-        // Ensure the first character is a valid letter
-        if (!ctype_alpha($command[2][0])) {
-            echo $this->colorText("\nWarning: Tool name must start with a letter.", "33") . "\n";
-            return;
-        }
-
-        switch ($command[1]) {
-            case 'make:migration':
-                $this->migration($command);
-                break;
-            case 'make:model':
-                $this->model($command[2]);
-                break;
-            case 'make:controller':
-                $this->controller($command[2]);
-                break;
-            default:
-                die("Unknown command: $command[1]");
-                break;
-        }
-    }
-
-    public function db($command){
-
-        switch ($command[1]) {
-            case 'db:create':
-                $this->createDatabase();
-                break;
-            case 'db:drop':
-                $this->dbDrop();
-                break;
-            case 'db:migrate':
-                $this->dbMigrate();
-                break;
-            case 'db:seed':
-                $this->dbSeed();
-                break;
-            default:
-                die("Unknown command: $command[1]");
-                break;
-        }
-    }
-
-    public function help() {
-
-echo "
-Sh v$this->version Command Line Interface (CLI) Php MVC Tool
-
-Database:
-    db:create               Creates a new database          =>   db:create
-    db:drop                 Drops a database                =>   db:drop
-    db:migrate              Run all pending migrations      =>   db:migrate
-    db:seed                 Seed the database with records
-
-
-Make:
-    make:migration             Create a new migration file   =>   make:migration fileName
-    make:model                 Create a new model file       =>   make:model modelName
-    make:controller            Create a new controller file  =>   make:controller controllerName
-
-Migration:
-    migrate:status              Show the status of each migration
-    migrate:refresh             Reset and re-run all migrations
-    migrate:rollback            Rollback the last database migration
-    migrate:reset               Rollback all database migrations
-";
-    }
-
-
-    private function dbSeed(){
-        $migrationPath = CPATH . "app" . DS . "migrations" . DS;
-        $files = scandir($migrationPath);
-
-        // Filter only .php files and ignore "." and ".."
-        $migrationFiles = array_filter($files, function ($file) {
-            return $file !== '.' && $file !== '..' && pathinfo($file, PATHINFO_EXTENSION) === 'php';
-        });
-
-        // Sort files in ascending order (oldest migrations first)
-        natsort($migrationFiles);
-
-        foreach ($migrationFiles as $file) {
-            echo "Migration File: " . $file . "\n";
-        }
-
-    }
-
-
-
-
-
-    public function dbMigrate()
-    {
-        $pdo = $this->connectDatabase();
-
-        // Get all pending migrations
-        $pendingMigrations = $this->getPendingMigrations($pdo);
-
-        if (empty($pendingMigrations)) {
-            echo $this->colorText("\nAll migrations are up to date!", "32") . "\n";
-            return;
-        }
-
-        foreach ($pendingMigrations as $migration) {
-            $migrationFile = $migration['migration'];
-            $migrationPath = CPATH . "app" . DS . "migrations" . DS . $migrationFile;
-
-            if (!file_exists($migrationPath)) {
-                echo $this->colorText("\nError: Migration file not found: $migrationFile", "31") . "\n";
-                continue;
-            }
-
-            require_once $migrationPath;
-
-            // Extract class name from file
-            $className = $this->getClassNameFromFile($migrationPath);
-
-            if (!$className) {
-                echo $this->colorText("\nError: Could not determine class name in $migrationFile", "31") . "\n";
-                continue;
-            }
-
-            echo $this->colorText("\nMigrating: $migrationFile...", "34");
-
-            $migrationClass = new $className();
-            $sql = $migrationClass->up();
-
-            $pdo = $this->connectDatabase();
-            if($pdo->query($sql)){
-
-                $this->markMigrationAsExecuted($pdo, $migrationFile);
-                echo $this->colorText(" ✓ Done", "32") . "\n";
-            }
-            echo $sql;
-            
-            
-        }
-        
-        echo $this->colorText("\nMigration completed successfully!", "32") . "\n";
-        die();
-    }
-
-
-    
-    private function getPendingMigrations($pdo)
-    {
-        $stmt = $pdo->query("SELECT * FROM migrations WHERE executed = 0 ORDER BY id ASC");
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
-    }
-    
-    private function markMigrationAsExecuted($pdo, $migrationName)
-    {
-        $stmt = $pdo->prepare("UPDATE migrations SET executed = 1 WHERE migration = :migration");
-        $stmt->execute(['migration' => $migrationName]);
-    }
-    
-
-
-
-    private function connectDatabase()
-    {
-        try {
-            return new PDO("mysql:host=" . DBHOST . ";dbname=" . DBNAME, DBUSER, DBPASS, [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
-            ]);
-        } catch (PDOException $e) {
-            die($this->colorText("\nDatabase Connection Error: " . $e->getMessage(), "31"));
-        }
-    }
-
-
-    private function databaseExists($dbname)
-    {
-        try {
-            $pdo = new PDO("mysql:host=" . DBHOST, DBUSER, DBPASS);
-            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
-            $stmt = $pdo->query("SHOW DATABASES LIKE '$dbname'");
-            return $stmt->rowCount() > 0;
-        } catch (PDOException $e) {
-            echo $this->colorText("\nError: " . $e->getMessage(), "31") . "\n";
-            die();
-        }
-    }
-    
-    private function dbDrop()
-    {
-        $dbName = DBNAME;
-
-        echo $this->colorText("\nWarning: You are about to drop the database '$dbName'.", "33") . "\n";
-        echo "Are you sure? This action is irreversible! (yes/no): ";
-
-        $handle = fopen("php://stdin", "r");
-        $response = trim(fgets($handle));
-
-        if (strtolower($response) === 'no') {
-            echo $this->colorText("\nOperation canceled. Database '$dbName' was not dropped.", "32") . "\n";
-            return;
-        }elseif (strtolower($response) === 'yes'){
-
-            try {
-                $pdo = new PDO("mysql:host=" . DBHOST, DBUSER, DBPASS);
-                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    
-                // Check if the database exists
-                $stmt = $pdo->query("SHOW DATABASES LIKE '$dbName'");
-                $dbExists = $stmt->fetch(PDO::FETCH_ASSOC);
-    
-                if (!$dbExists) {
-                    echo $this->colorText("\nError: Database '$dbName' does not exist!", "31") . "\n";
-                    return;
-                }
-    
-                // Drop the database
-                $pdo->exec("DROP DATABASE `$dbName`");
-    
-                echo $this->colorText("\nSuccess: Database '$dbName' has been dropped!", "32") . "\n";
-            } catch (PDOException $e) {
-                echo $this->colorText("\nError: " . $e->getMessage(), "31") . "\n";
-            }
-
-        }else {
-            echo $this->colorText("\nError: Invalid response. Aborting...", "31") . "\n";
-            die();
-        }
-    }
-
-
-    private function getClassNameFromFile($filePath)
-    {
-        $contents = file_get_contents($filePath);
-        
-        // Match namespace
-        $namespace = null;
-        if (preg_match('/namespace\s+([^;]+);/', $contents, $matches)) {
-            $namespace = trim($matches[1]);
-        }
-
-        // Match class name
-        if (preg_match('/class\s+([a-zA-Z0-9_]+)/', $contents, $matches)) {
-            $className = trim($matches[1]);
-
-            // If there's a namespace, append it to the class name
-            return $namespace ? $namespace . "\\" . $className : $className;
-        }
-
-        return null;
-    }
-
-
-
 }

@@ -1,22 +1,21 @@
-<?php 
+<?php
 
 namespace Controller;
 
-defined('ROOTPATH') OR exit('Access Denied!');
-
-
-use App\Models\User;
 use Core\Session;
 
+defined('BASE_PATH') OR exit('Access Denied!');
+
+/** Ends the current session. */
 class Logout extends Controller
 {
+    public function index(): void
+    {
+        $this->requirePost();
+        $this->validateCsrf();
 
-	public function index()
-	{
+        (new Session())->logout();
 
-        $session = new Session();
-        $session->logout();
         redirect('home');
-	}
-
+    }
 }

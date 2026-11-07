@@ -1,19 +1,22 @@
-<?php 
+<?php
 
 namespace Controller;
 
-defined('ROOTPATH') OR exit('Access Denied!');
+use Core\Session;
 
-/**
- * home class
- */
+defined('BASE_PATH') OR exit('Access Denied!');
+
+/** Landing page. */
 class Home extends Controller
 {
+    public function index(): void
+    {
+        $session = new Session();
 
-	public function index()
-	{
-
-		$this->view('home');
-	}
-
+        $this->view('home', [
+            'title'    => APP_NAME,
+            'loggedIn' => $session->is_logged_in(),
+            'user'     => $session->user(),
+        ]);
+    }
 }

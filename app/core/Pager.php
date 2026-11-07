@@ -1,93 +1,96 @@
-<?php 
+<?php
 
 /**
- * Pagination class for handling pagination
+ * Bootstrap-styled pagination links.
+ *
+ * Usage: $pager = new Core\Pager(limit: 10, window: 2);
  */
 
 namespace Core;
 
-defined('ROOTPATH') OR exit('Access Denied!');
+defined('BASE_PATH') OR exit('Access Denied!');
 
 class Pager
 {
-    public $links = [];
-    public $offset = 0;
-    public $page_number = 1;
-    public $start = 1;
-    public $end = 1;
-    public $limit = 10;
-    public $nav_class = "";
-    public $ul_class = "pagination justify-content-center";
-    public $li_class = "page-item";
-    public $a_class = "page-link";
+    public int $offset = 0;
+    public int $page_number = 1;
+    public int $start = 1;
+    public int $end = 1;
+    public int $limit = 10;
+    public int $window = 2;
 
-    public function __construct($limit = 10, $extras = 1)
+    public string $nav_class = '';
+    public string $ul_class = 'pagination';
+    public string $li_class = 'page-item';
+    public string $a_class = 'page-link';
+
+    public function __construct(int $limit = 10, int $window = 2)
     {
-        $this->limit = $limit;
-        $this->page_number = filter_input(INPUT_GET, 'page', FILTER_VALIDATE_INT) ?: 1;
-        $this->page_number = max(1, $this->page_number); // Ensure at least 1
+        $this->limit = max(1, $limit);
+        $this->window = max(0, $window);
 
-        $this->start = max(1, $this->page_number - $extras);
-        $this->end = $this->page_number + $extras;
+        $page = filter_input(INPUT_GET, 'page', FILTER_VALIDATE_INT);
+        $this->page_number = max(1, (int) ($page ?: 1));
+
+        $this->start = max(1, $this->page_number - $this->window);
+        $this->end = $this->page_number + $this->window;
         $this->offset = ($this->page_number - 1) * $this->limit;
-
-        $this->generateLinks();
     }
 
-    private function generateLinks()
+    /** Build the URL for a given page, keeping the current route and filters. */
+    public function urlFor(int $page): string
     {
-        $url = $_GET['url'] ?? '';
+        $params = $_GET;
+        unset($params['page']);
 
-        // Preserve query parameters while changing `page`
-        $query_params = $_GET;
-        unset($query_params['url']);
+        $query = http_build_query($params + ['page' => $page]);
 
-        // Generate first page link
-        $query_params['page'] = 1;
-        $this->links['first'] = ROOT . "/" . $url . "?" . http_build_query($query_params);
-
-        // Generate current page link
-        $query_params['page'] = $this->page_number;
-        $this->links['current'] = ROOT . "/" . $url . "?" . http_build_query($query_params);
-
-        // Generate next page link
-        $query_params['page'] = $this->page_number + 1;
-        $this->links['next'] = ROOT . "/" . $url . "?" . http_build_query($query_params);
+        return ROOT_URL . '/' . ltrim((string) ($params['url'] ?? ''), '/') . '?' . $query;
     }
 
-    public function display($record_count = null)
+    /** Render the pagination control. */
+    public function display(?int $record_count = null): void
     {
-        $record_count = $record_count ?? $this->limit;
+        $record_count ??= $this->limit;
 
-        if ($record_count == $this->limit || $this->page_number > 1) {
-            ?>
-            <br class="clearfix">
-            <div>
-                <nav class="<?= $this->nav_class ?>">
-                    <ul class="<?= $this->ul_class ?>">
-                        <?php if ($this->page_number > 1): ?>
-                            <li class="<?= $this->li_class ?>">
-                                <a class="<?= $this->a_class ?>" href="<?= $this->links['first'] ?>">First</a>
-                            </li>
-                        <?php endif; ?>
+        $hasPrevious = $this->page_number > 1;
+        $hasNext = $record_count >= $this->limit;
 
-                        <?php for ($x = $this->start; $x <= $this->end; $x++): ?>
-                            <li class="<?= $this->li_class ?> <?= ($x == $this->page_number) ? ' active ' : '' ?>">
-                                <a class="<?= $this->a_class ?>" href="
-                                    <?= preg_replace('/page=\d+/', "page=" . $x, $this->links['current']) ?>
-                                "><?= $x ?></a>
-                            </li>
-                        <?php endfor; ?>
-
-                        <?php if ($record_count == $this->limit): ?>
-                            <li class="<?= $this->li_class ?>">
-                                <a class="<?= $this->a_class ?>" href="<?= $this->links['next'] ?>">Next</a>
-                            </li>
-                        <?php endif; ?>
-                    </ul>
-                </nav>
-            </div>
-            <?php
+        if (!$hasPrevious && !$hasNext) {
+            return;
         }
+
+        $html = '<nav class="' . esc($this->nav_class) . '" aria-label="Pagination"><ul class="' . esc($this->ul_class) . '">';
+
+        if ($hasPrevious) {
+            $html .= $this->item('First', $this->urlFor(1));
+            $html .= $this->item('Previous', $this->urlFor($this->page_number - 1));
+        }
+
+        for ($page = $this->start; $page <= $this->end; $page++) {
+            if ($page === $this->page_number) {
+                $html .= $this->item((string) $page, $this->urlFor($page), true);
+            } else {
+                $html .= $this->item((string) $page, $this->urlFor($page));
+            }
+        }
+
+        if ($hasNext) {
+            $html .= $this->item('Next', $this->urlFor($this->page_number + 1));
+        }
+
+        $html .= '</ul></nav>';
+
+        echo $html;
+    }
+
+    private function item(string $label, string $href, bool $active = false): string
+    {
+        $liClass = $this->li_class . ($active ? ' active' : '');
+        $aria = $active ? ' aria-current="page"' : '';
+
+        return '<li class="' . esc($liClass) . '">'
+            . '<a class="' . esc($this->a_class) . '" href="' . esc($href) . '"' . $aria . '>'
+            . esc($label) . '</a></li>';
     }
 }

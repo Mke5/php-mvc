@@ -1,46 +1,65 @@
-<?php 
+<?php
 
-defined('ROOTPATH') OR exit('Access Denied!');
+/**
+ * Application configuration.
+ *
+ * Copy this file to app/core/config.php and adjust the values below,
+ * or set the equivalent environment variables (see .env.example).
+ *
+ * config.php is git-ignored so local credentials never get committed.
+ */
 
-// Check if the script is running from CLI
-$isCLI = (php_sapi_name() === 'cli');
+defined('BASE_PATH') OR exit('Access Denied!');
 
-// Set defaults if running in CLI mode
-$serverName = $isCLI ? 'localhost' : ($_SERVER['SERVER_NAME'] ?? 'localhost');
+/* -------------------------------------------------------------------------
+ | Environment
+ | ---------------------------------------------------------------------- */
 
-if($serverName == 'localhost')
-{
-	/** database config **/
-	define('DBNAME', 'mvc');
-	define('DBHOST', '127.0.0.1');
-	define('DBUSER', 'root');
-	define('DBPASS', '');
-	
-	define('PROTOCOL', 'http');
+define('APP_ENV', getenv('APP_ENV') ?: 'local');
+define('DEBUG', filter_var(getenv('APP_DEBUG') ?: (APP_ENV === 'local'), FILTER_VALIDATE_BOOL));
 
-	if (!$isCLI) {
-        $path = str_replace("\\", "/", PROTOCOL . "://" . $_SERVER['SERVER_NAME'] . __DIR__ . "/"); 
-        $path = str_replace($_SERVER['DOCUMENT_ROOT'], "", $path);
+define('APP_NAME', getenv('APP_NAME') ?: 'PHP MVC');
+define('APP_DESC', getenv('APP_DESC') ?: 'A lightweight PHP MVC framework');
 
-        define('ROOT_URL', 'http://localhost/mvc');
-        define('ASSETS', str_replace("app/core", "public/assets", $path));
-    }
+/* -------------------------------------------------------------------------
+ | Database
+ |
+ | DB_DRIVER: "mysql" or "sqlite".
+ |   - mysql  : DBNAME is the schema name.
+ |   - sqlite : DBNAME is the database file path (relative to BASE_PATH or absolute).
+ | ---------------------------------------------------------------------- */
 
-}else
-{
-	/** database config **/
-	define('DBNAME', 'mvc');
-	define('DBHOST', 'localhost');
-	define('DBUSER', 'root');
-	define('DBPASS', '');
-	define('DBDRIVER', '');
+define('DB_DRIVER', getenv('DB_DRIVER') ?: 'mysql');
+define('DBNAME', getenv('DB_NAME') ?: 'mvc');
+define('DBHOST', getenv('DB_HOST') ?: '127.0.0.1');
+define('DBUSER', getenv('DB_USER') ?: 'root');
+define('DBPASS', getenv('DB_PASS') ?: '');
+define('DBPORT', (int) (getenv('DB_PORT') ?: 3306));
 
-	define('ROOT_URL', 'https://www.yourwebsite.com');
+/* -------------------------------------------------------------------------
+ | URLs and paths
+ |
+ | APP_URL must be the public base URL without a trailing slash. When it is
+ | not set it is derived from the current request so the app works from any
+ | sub-directory (e.g. http://localhost/php-mvc/public).
+ | ---------------------------------------------------------------------- */
 
-}
+$isHttps = (($_SERVER['HTTPS'] ?? '') === 'on')
+    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
 
-define('APP_NAME', "My Website");
-define('APP_DESC', "Best website on the planet");
+define('PROTOCOL', $isHttps ? 'https' : 'http');
 
+$defaultUrl = PROTOCOL . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
+$appUrl = getenv('APP_URL') ?: $defaultUrl;
 
-define('DEBUG', true);
+define('ROOT_URL', rtrim($appUrl, '/'));
+define('ASSETS', ROOT_URL . '/assets');
+
+/** Filesystem paths (always absolute, independent of the working directory). */
+define('APP_PATH', BASE_PATH . '/app/');
+define('PUBLIC_PATH', BASE_PATH . '/public/');
+define('ROOTPATH', PUBLIC_PATH); // web root, kept for backwards compatibility
+
+/** Where uploaded images are written (must be writable by the web server). */
+define('UPLOAD_PATH', PUBLIC_PATH . 'uploads/');
+define('UPLOAD_URL', ROOT_URL . '/uploads');

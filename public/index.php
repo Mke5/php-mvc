@@ -1,20 +1,42 @@
-<?php 
+<?php
 
-session_start();
+/**
+ * Front controller: every request enters the application here.
+ */
 
-/**  Valid PHP Version? **/
-$minPHPVersion = '8.0';
-if (version_compare(phpversion(), $minPHPVersion, '<'))
-{
-	die("Your PHP version must be {$minPHPVersion} or higher to run this app. Your current version is " . phpversion());
+declare(strict_types=1);
+
+define('BASE_PATH', dirname(__DIR__));
+
+error_reporting(E_ALL);
+ini_set('log_errors', '1');
+
+/** Minimum supported PHP version. */
+if (version_compare(PHP_VERSION, '8.2.0', '<')) {
+    http_response_code(500);
+    exit('This application requires PHP 8.2 or newer. Current version: ' . PHP_VERSION);
 }
 
-/**  Path to this file **/
-define('ROOTPATH', __DIR__ . DIRECTORY_SEPARATOR);
+require BASE_PATH . '/app/core/init.php';
 
-require __DIR__ . "/../app/core/init.php";
+ini_set('display_errors', DEBUG ? '1' : '0');
 
-DEBUG ? ini_set('display_errors', 1) : ini_set('display_errors', 0);
+try {
+    (new App())->loadController();
+} catch (Throwable $e) {
+    error_log(sprintf(
+        'Unhandled %s: %s in %s:%d',
+        $e::class,
+        $e->getMessage(),
+        $e->getFile(),
+        $e->getLine()
+    ));
 
-$app = new App;
-$app->loadController();
+    http_response_code(500);
+
+    if (DEBUG) {
+        show($e::class . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString());
+    } else {
+        echo 'Something went wrong. Please try again later.';
+    }
+}

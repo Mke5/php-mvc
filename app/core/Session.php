@@ -1,163 +1,180 @@
 <?php
 
 /**
- * Secure Session class with enhanced protection & CSRF support
+ * Session wrapper with hardened cookie settings and CSRF support.
  */
 
 namespace Core;
 
-defined('ROOTPATH') OR exit('Access Denied!');
+defined('BASE_PATH') OR exit('Access Denied!');
 
 class Session
 {
-	private string $mainkey = 'APP';
-	private string $userkey = 'USER';
-	private string $csrfkey = 'CSRF_TOKEN';
+    private string $mainkey = 'APP';
+    private string $userkey = 'USER';
+    private string $csrfkey = 'CSRF_TOKEN';
 
-	/** Activate session if not yet started **/
-	private function start_session(): void
-	{
-		if (session_status() === PHP_SESSION_NONE) {
-			session_start([
-				'use_strict_mode' => true,
-				'use_only_cookies' => true,
-				'cookie_httponly' => true,
-				'cookie_secure' => isset($_SERVER['HTTPS']),
-				'cookie_samesite' => 'Strict'
-			]);
+    /** Start the session once, with secure defaults. */
+    private function start(): void
+    {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            return;
+        }
 
-			// Regenerate session ID for security
-			if (!isset($_SESSION['INITIATED'])) {
-				session_regenerate_id(true);
-				$_SESSION['INITIATED'] = true;
-			}
-		}
-	}
+        $isHttps = (($_SERVER['HTTPS'] ?? '') === 'on')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
 
-	/** Store data in session **/
-	public function set(mixed $keyOrArray, mixed $value = ''): void
-	{
-		$this->start_session();
+        ini_set('session.use_only_cookies', '1');
+        ini_set('session.use_strict_mode', '1');
 
-		if (is_array($keyOrArray)) {
-			foreach ($keyOrArray as $key => $val) {
-				$_SESSION[$this->mainkey][$key] = $val;
-			}
-		} else {
-			$_SESSION[$this->mainkey][$keyOrArray] = $value;
-		}
-	}
+        session_start([
+            'use_strict_mode' => 1,
+            'use_only_cookies' => 1,
+            'cookie_httponly' => 1,
+            'cookie_secure'   => $isHttps,
+            'cookie_samesite' => 'Lax',
+            'cookie_path'     => '/',
+        ]);
+    }
 
-	/** Retrieve data from session **/
-	public function get(string $key, mixed $default = ''): mixed
-	{
-		$this->start_session();
-		return $_SESSION[$this->mainkey][$key] ?? $default;
-	}
+    /** Store one value or an array of values. */
+    public function set(string|array $keyOrArray, mixed $value = ''): void
+    {
+        $this->start();
 
-	/** Store authenticated user session **/
-	public function auth(mixed $user_row): void
-	{
-		$this->start_session();
-		$_SESSION[$this->userkey] = $user_row;
-	}
+        if (is_array($keyOrArray)) {
+            foreach ($keyOrArray as $key => $val) {
+                $_SESSION[$this->mainkey][$key] = $val;
+            }
 
-	/** Remove authenticated user session **/
-	public function logout(): void
-	{
-		$this->start_session();
-		unset($_SESSION[$this->userkey]);
-		session_destroy();
-	}
+            return;
+        }
 
-	/** Check if user is logged in **/
-	public function is_logged_in(): bool
-	{
-		$this->start_session();
-		return isset($_SESSION[$this->userkey]);
-	}
+        $_SESSION[$this->mainkey][$keyOrArray] = $value;
+    }
 
-	/** Get user session data **/
-	public function user(string $key = '', mixed $default = ''): mixed
-	{
-		$this->start_session();
+    /** Read a value. */
+    public function get(string $key, mixed $default = ''): mixed
+    {
+        $this->start();
 
-		if ($key === '' && isset($_SESSION[$this->userkey])) {
-			return $_SESSION[$this->userkey];
-		}
+        return $_SESSION[$this->mainkey][$key] ?? $default;
+    }
 
-		return $_SESSION[$this->userkey][$key] ?? $default;
-	}
+    /** Read and remove a value. */
+    public function pop(string $key, mixed $default = ''): mixed
+    {
+        $this->start();
 
-	/** Retrieve and delete a session key **/
-	public function pop(string $key, mixed $default = ''): mixed
-	{
-		$this->start_session();
-		if (isset($_SESSION[$this->mainkey][$key])) {
-			$value = $_SESSION[$this->mainkey][$key];
-			unset($_SESSION[$this->mainkey][$key]);
-			return $value;
-		}
+        if (!isset($_SESSION[$this->mainkey][$key])) {
+            return $default;
+        }
 
-		return $default;
-	}
+        $value = $_SESSION[$this->mainkey][$key];
+        unset($_SESSION[$this->mainkey][$key]);
 
-	/** Retrieve all session data **/
-	public function all(): array
-	{
-		$this->start_session();
-		return $_SESSION[$this->mainkey] ?? [];
-	}
+        return $value;
+    }
 
-	/** Generate and store CSRF token **/
-	public function generateCsrfToken(): string
-	{
-		$this->start_session();
+    /** @return array<string, mixed> */
+    public function all(): array
+    {
+        $this->start();
 
-		if (!isset($_SESSION[$this->csrfkey])) {
-			$_SESSION[$this->csrfkey] = bin2hex(random_bytes(32));
-		}
+        return $_SESSION[$this->mainkey] ?? [];
+    }
 
-		return $_SESSION[$this->csrfkey];
-	}
+    /** Log a user in: store their row and rotate the session id. */
+    public function auth(mixed $userRow): void
+    {
+        $this->start();
+        session_regenerate_id(true);
 
-	// In app/Core/Session.php
+        $_SESSION[$this->userkey] = $userRow;
 
-	public function csrf_token()
-	{
-		return $this->generateCsrfToken();
-	}
+        $this->rotateCsrfToken();
+    }
 
-	// public function validate_csrf($token)
-	// {
-	// 	$this->start_session();
+    /** Destroy the session completely. */
+    public function logout(): void
+    {
+        $this->start();
 
-	// 	if (!hash_equals($_SESSION[$this->csrfkey], $token)) {
-	// 		die('CSRF token mismatch! Stored=' . $_SESSION[$this->csrfkey] . ' Sent=' . $token);
-	// 	}
+        $_SESSION = [];
 
-	// 	// if (isset($_SESSION[$this->csrfkey]) && hash_equals($_SESSION[$this->csrfkey], $token)) {
-	// 	// 	// Regenerate the token after validation for extra security
-	// 	// 	$_SESSION[$this->csrfkey] = bin2hex(random_bytes(32));
-	// 	// 	return true;
-	// 	// }
+        if (ini_get('session.use_cookies')) {
+            $params = session_get_cookie_params();
+            setcookie(session_name(), '', [
+                'expires'  => time() - 42000,
+                'path'     => $params['path'],
+                'domain'   => $params['domain'],
+                'secure'   => $params['secure'],
+                'httponly' => $params['httponly'],
+                'samesite' => $params['samesite'] ?? 'Lax',
+            ]);
+        }
 
-	// 	return false;
-	// }
+        session_destroy();
+    }
 
-	public function validate_csrf($token)
-	{
-		$this->start_session();
+    public function is_logged_in(): bool
+    {
+        $this->start();
 
-		if (!isset($_SESSION[$this->csrfkey])) {
-			die('CSRF token is missing from session.');
-		}
+        return isset($_SESSION[$this->userkey]);
+    }
 
-		if (!hash_equals($_SESSION[$this->csrfkey], $token)) {
-			die('CSRF token mismatch! Stored=' . $_SESSION[$this->csrfkey] . ' Sent=' . $token);
-		}
+    /** Return the authenticated user row, or one of its fields. */
+    public function user(string $key = '', mixed $default = ''): mixed
+    {
+        $this->start();
 
-		return true;
-	}
+        if ($key === '') {
+            return $_SESSION[$this->userkey] ?? $default;
+        }
 
+        return $_SESSION[$this->userkey][$key] ?? $default;
+    }
+
+    /** Generate (or return the existing) CSRF token. */
+    public function csrf_token(): string
+    {
+        $this->start();
+
+        if (empty($_SESSION[$this->csrfkey])) {
+            $_SESSION[$this->csrfkey] = bin2hex(random_bytes(32));
+        }
+
+        return $_SESSION[$this->csrfkey];
+    }
+
+    /** Alias kept for backwards compatibility. */
+    public function generateCsrfToken(): string
+    {
+        return $this->csrf_token();
+    }
+
+    /** Replace the stored CSRF token. */
+    public function rotateCsrfToken(): string
+    {
+        $this->start();
+        $_SESSION[$this->csrfkey] = bin2hex(random_bytes(32));
+
+        return $_SESSION[$this->csrfkey];
+    }
+
+    /**
+     * Constant-time CSRF check. Returns false instead of killing the request
+     * so controllers can flash an error and redirect.
+     */
+    public function validate_csrf(?string $token): bool
+    {
+        $this->start();
+
+        if ($token === null || $token === '' || empty($_SESSION[$this->csrfkey])) {
+            return false;
+        }
+
+        return hash_equals($_SESSION[$this->csrfkey], $token);
+    }
 }

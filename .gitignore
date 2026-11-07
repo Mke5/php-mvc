@@ -1,8 +1,22 @@
 # Local configuration (copy config.example.php to config.php)
 /app/core/config.php
+.env
 
 # Dependencies
 /vendor/
+
+# Composer lock is kept; caches are not
+.phpunit.cache/
+.phpunit.result.cache
+/.php-cs-fixer.cache
+
+# User uploads
+/public/uploads/*
+!/public/uploads/.gitignore
+
+# SQLite databases
+/database/*.sqlite
+/database/*.sqlite3
 
 # OS / editor noise
 .DS_Store

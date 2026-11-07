@@ -1,0 +1,37 @@
+{
+    "name": "mke5/php-mvc",
+    "description": "A small, readable PHP MVC framework with routing, a PDO model layer, CSRF-protected sessions and a migration CLI.",
+    "type": "project",
+    "keywords": ["php", "mvc", "framework", "educational"],
+    "require": {
+        "php": "^8.2",
+        "ext-pdo": "*",
+        "ext-mbstring": "*",
+        "ext-fileinfo": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Controller\\": "app/controllers/",
+            "App\\Models\\": "app/models/",
+            "App\\Sh\\": "app/sh/",
+            "App\\Seeders\\": "app/seeders/",
+            "Core\\": "app/core/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "serve": "php -S localhost:8000 -t public public/router.php",
+        "test": "phpunit",
+        "migrate": "php sh db:migrate"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

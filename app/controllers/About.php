@@ -1,19 +1,14 @@
-<?php 
+<?php
 
 namespace Controller;
 
-defined('ROOTPATH') OR exit('Access Denied!');
+defined('BASE_PATH') OR exit('Access Denied!');
 
-/**
- * home class
- */
+/** About page. */
 class About extends Controller
 {
-
-	public function index()
-	{
-
-		$this->view('about');
-	}
-
+    public function index(): void
+    {
+        $this->view('about', ['title' => 'About']);
+    }
 }

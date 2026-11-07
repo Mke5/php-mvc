@@ -1,148 +1,210 @@
 <?php
 
+/**
+ * User model: registration, authentication and profile images.
+ */
+
 namespace App\Models;
 
-defined('ROOTPATH') OR exit('Access Denied!');
+use RuntimeException;
 
-/**
- * User class
- */
+defined('BASE_PATH') OR exit('Access Denied!');
+
 class User
 {
-	use Model;
-	use Database;
+    use Model;
 
-	protected $table = 'users';
-	protected $allowedColumns = ['email', 'password'];
+    protected string $table = 'users';
 
-	public function validate($data)
-	{
-		$this->errors = [];
+    protected array $allowedColumns = [
+        'fname',
+        'lname',
+        'email',
+        'password',
+        'image',
+        'role',
+        'status',
+    ];
 
-		if(empty($data['email'])) {
-			throw new \Exception("Email is required");
-		} elseif (!filter_var($data['email'], FILTER_VALIDATE_EMAIL)) {
-			throw new \Exception("Invalid email format");
-		}
-		
-		if(empty($data['password'])) {
-			throw new \Exception("Password is required");
-		}
-		
-		if(isset($data['terms']) && empty($data['terms'])) {
-			throw new \Exception("You must agree to the terms and conditions");
-		}
+    /** Validate the sign-in form. */
+    public function validateLogin(array $data): bool
+    {
+        $this->errors = [];
 
-		return true;
-	}
+        $email = trim((string) ($data['email'] ?? ''));
+        $password = (string) ($data['password'] ?? '');
 
-	public function findById($id)
-	{
-		$sql = "SELECT * FROM $this->table WHERE id = :id LIMIT 1";
-		$result = $this->read($sql, ['id' => $id]);
+        if ($email === '') {
+            $this->errors['email'] = 'Email is required.';
+        } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $this->errors['email'] = 'Enter a valid email address.';
+        }
 
-		return $result ? $result[0] : false;
-	}
+        if ($password === '') {
+            $this->errors['password'] = 'Password is required.';
+        }
 
-	public function findByEmail($email)
-	{
-		$sql = "SELECT * FROM $this->table WHERE email = :email LIMIT 1";
-		$result = $this->read($sql, ['email' => $email]);
+        return $this->errors === [];
+    }
 
-		return $result ? $result[0] : false;
-	}
+    /** Validate the registration form. */
+    public function validateRegistration(array $data): bool
+    {
+        $this->errors = [];
 
-	public function getUserImage($userId)
-	{
-		$sql = "SELECT image FROM $this->table WHERE id = :id LIMIT 1";
-		$result = $this->read($sql, ['id' => $userId]);
+        $fname = trim((string) ($data['fname'] ?? ''));
+        $lname = trim((string) ($data['lname'] ?? ''));
+        $email = trim((string) ($data['email'] ?? ''));
+        $password = (string) ($data['password'] ?? '');
 
-		return $result ? $result[0]->image : false;
-	}
+        if ($fname === '') {
+            $this->errors['fname'] = 'First name is required.';
+        } elseif (mb_strlen($fname) > 50) {
+            $this->errors['fname'] = 'First name may not be longer than 50 characters.';
+        }
 
-	public function create($data, $image)
-	{
-		// Sanitize user input
-		$fname = trim($data['fname']);
-		$lname = trim($data['lname']);
-		$email = filter_var($data['email'], FILTER_VALIDATE_EMAIL) ? $data['email'] : null;
-		$password = $data['password'];
+        if ($lname === '') {
+            $this->errors['lname'] = 'Last name is required.';
+        } elseif (mb_strlen($lname) > 50) {
+            $this->errors['lname'] = 'Last name may not be longer than 50 characters.';
+        }
 
-		if (!$email) {
-			throw new \Exception('Invalid email format.');
-		}
+        if ($email === '') {
+            $this->errors['email'] = 'Email is required.';
+        } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $this->errors['email'] = 'Enter a valid email address.';
+        } elseif ($this->findByEmail($email) !== null) {
+            $this->errors['email'] = 'That email address is already registered.';
+        }
 
-		// Check if user exists
-		if ($this->findByEmail($email)) {
-			throw new \Exception('Email already exists!');
-		}
+        if ($password === '') {
+            $this->errors['password'] = 'Password is required.';
+        } elseif (strlen($password) < 8) {
+            $this->errors['password'] = 'Password must be at least 8 characters.';
+        }
 
-		// Hash password
-		$hashedPassword = password_hash($password, PASSWORD_DEFAULT);
+        if (empty($data['terms'])) {
+            $this->errors['terms'] = 'You must accept the terms to create an account.';
+        }
 
-		// Upload image
-		$imageName = null;
-		if ($image['error'] === 0) {
-			$imageName = $this->uploadImage($image);
-		}
+        return $this->errors === [];
+    }
 
-		// Insert into database
-		$sql = "INSERT INTO $this->table (fname, lname, email, password, image, role, status) 
-				VALUES (:fname, :lname, :email, :password, :image, 'user', 'active')";
-		$data = [
-			':fname' => $fname,
-			':lname' => $lname,
-			':email' => $email,
-			':password' => $hashedPassword,
-			':image' => $imageName
-		];
+    /** Create a user, optionally with a profile image. */
+    public function register(array $data, ?array $image = null): bool
+    {
+        $imageName = null;
 
-		return $this->write($sql, $data);
-	}
+        if ($image !== null && ($image['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            $imageName = $this->uploadImage($image);
+        }
 
-	public function login($email, $password)
-	{
-		$user = $this->findByEmail($email);
+        return $this->insert([
+            'fname'    => trim((string) $data['fname']),
+            'lname'    => trim((string) $data['lname']),
+            'email'    => strtolower(trim((string) $data['email'])),
+            'password' => password_hash((string) $data['password'], PASSWORD_DEFAULT),
+            'image'    => $imageName,
+            'role'     => 'user',
+            'status'   => 'active',
+        ]);
+    }
 
-		if ($user && isset($user->password) && password_verify($password, $user->password)) {
-			return $user;
-		}
+    /** Return the user matching the credentials, or null. */
+    public function login(string $email, string $password): ?object
+    {
+        $user = $this->findByEmail($email);
 
-		throw new \Exception('Invalid email or password.');
-	}
+        if ($user === null || !password_verify($password, (string) $user->password)) {
+            return null;
+        }
 
-	private function uploadImage($image)
-	{
-		if ($image['error'] !== UPLOAD_ERR_OK) {
-			throw new \Exception('File upload error. Code: ' . $image['error']);
-		}
+        if (password_needs_rehash((string) $user->password, PASSWORD_DEFAULT)) {
+            $this->update($user->id, [
+                'password' => password_hash($password, PASSWORD_DEFAULT),
+            ]);
+        }
 
-		// Allowed file types
-		$uploadDir = __DIR__ . '/public/profile-pictures/';
-		$allowedTypes = ['image/jpeg', 'image/png', 'image/gif'];
-		$maxFileSize = 1 * 1024 * 1024; // 1MB
+        unset($user->password);
 
-		if (!in_array($image['type'], $allowedTypes)) {
-			throw new \Exception('Invalid image type. Allowed: JPEG, PNG, GIF.');
-		}
+        return $user;
+    }
 
-		if (!is_uploaded_file($image['tmp_name'])) {
-			throw new \Exception('The file was not uploaded via HTTP POST.');
-		}
+    public function findById(int|string $id): ?object
+    {
+        return $this->readOne(
+            'SELECT * FROM `users` WHERE `id` = :id LIMIT 1',
+            ['id' => $id]
+        );
+    }
 
-		if ($image['size'] > $maxFileSize) {
-			throw new \Exception('Image size exceeds 1MB.');
-		}
+    public function findByEmail(string $email): ?object
+    {
+        return $this->readOne(
+            'SELECT * FROM `users` WHERE `email` = :email LIMIT 1',
+            ['email' => strtolower(trim($email))]
+        );
+    }
 
-		// Generate unique file name
-		$fileExtension = pathinfo($image['name'], PATHINFO_EXTENSION);
-		$imageName = uniqid('user_', true) . '.' . $fileExtension;
-		$imagePath = $uploadDir . $imageName;
+    public function getUserImage(int|string $userId): ?string
+    {
+        $user = $this->findById($userId);
 
-		if (move_uploaded_file($image['tmp_name'], $imagePath)) {
-			return $imageName;
-		}
+        return $user->image ?? null;
+    }
 
-		throw new \Exception('Failed to upload image.');
-	}
+    /**
+     * Validate and store an uploaded profile image.
+     *
+     * The MIME type is detected from the file contents rather than trusting
+     * the client supplied type, and the extension is derived from that type.
+     *
+     * @param array<string, mixed> $file A single entry from $_FILES.
+     * @return string Path relative to the public directory.
+     */
+    private function uploadImage(array $file): string
+    {
+        $error = $file['error'] ?? UPLOAD_ERR_NO_FILE;
+
+        if ($error !== UPLOAD_ERR_OK) {
+            throw new RuntimeException('The image could not be uploaded (error code ' . $error . ').');
+        }
+
+        $tmpPath = (string) ($file['tmp_name'] ?? '');
+
+        if (!is_uploaded_file($tmpPath)) {
+            throw new RuntimeException('The uploaded file was not received via HTTP POST.');
+        }
+
+        if ((int) ($file['size'] ?? 0) > 2 * 1024 * 1024) {
+            throw new RuntimeException('The image may not be larger than 2 MB.');
+        }
+
+        $allowed = [
+            'image/jpeg' => 'jpg',
+            'image/png'  => 'png',
+            'image/webp' => 'webp',
+            'image/gif'  => 'gif',
+        ];
+
+        $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($tmpPath);
+
+        if (!isset($allowed[$mime])) {
+            throw new RuntimeException('Only JPEG, PNG, WebP and GIF images are allowed.');
+        }
+
+        $directory = UPLOAD_PATH . 'profile';
+
+        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+            throw new RuntimeException('The upload directory could not be created.');
+        }
+
+        $fileName = 'user_' . bin2hex(random_bytes(10)) . '.' . $allowed[$mime];
+
+        if (!move_uploaded_file($tmpPath, $directory . '/' . $fileName)) {
+            throw new RuntimeException('The image could not be saved.');
+        }
+
+        return 'uploads/profile/' . $fileName;
+    }
 }

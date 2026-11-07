@@ -1,70 +1,57 @@
-<?php 
+<?php
+
 namespace Controller;
-
-
-defined('ROOTPATH') OR exit('Access Denied!');
 
 use App\Models\User;
 use Core\Session;
 
+defined('BASE_PATH') OR exit('Access Denied!');
 
+/** Sign-in form and authentication. */
 class Signin extends Controller
 {
+    public function index(): void
+    {
+        if ((new Session())->is_logged_in()) {
+            $this->redirect('home');
+        }
 
-	public function index()
-	{
-		$this->view('signin');
-	}
+        $this->view('signin', ['title' => 'Sign in']);
+    }
 
-	public function Authenticate(){
-		
-		$user = new User();
-		$session = new Session();
-	
-		if($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit'])){
-			
-			if(!$session->validate_csrf($_POST['csrf_token'])){
-				$session->set('signin', 'Invalid Login');
-				redirect('signin');
-				die();
-			}
+    public function authenticate(): void
+    {
+        $this->requirePost();
+        $this->validateCsrf();
 
-			try{$user->validate($_POST);
-			}catch (\Exception $e){
-				$session->set('signin', $e->getMessage());
-				redirect('signin');
-				exit;
-			}
-			
-			$email = trim(filter_var($_POST['email'], FILTER_VALIDATE_EMAIL));
-			$password = $_POST['password'];
+        $session = new Session();
+        $user = new User();
 
+        if (!$user->validateLogin($_POST)) {
+            $session->set('old_input', ['email' => (string) ($_POST['email'] ?? '')]);
+            flash('error', implode(' ', $user->errors));
+            $this->redirect('signin');
+        }
 
-			$session->set('last_email', $email);
-			
-			try {
-				$user = $user->login($email, $password);
-				$session->auth([
-					'id' => $user->id,
-					'email' => $user->email,
-					'fname' => $user->fname,
-					'lname' => $user->lname,
-					'role' => $user->role,
-				]);
+        $email = strtolower(trim((string) $_POST['email']));
+        $authenticated = $user->login($email, (string) $_POST['password']);
 
-				$session->set('last_email', '');
+        if ($authenticated === null) {
+            $session->set('old_input', ['email' => $email]);
+            flash('error', 'Those credentials do not match our records.');
+            $this->redirect('signin');
+        }
 
-				redirect('home');
-				exit;
-			} catch (\Exception $e) {
-				$session->set('signin', $e->getMessage());
-				redirect('signin');
-				exit;
-			}
-		} else {
-			redirect('signin');
-			die();
-		}
-	}
+        $session->auth([
+            'id'    => $authenticated->id,
+            'email' => $authenticated->email,
+            'name'  => trim($authenticated->fname . ' ' . $authenticated->lname),
+            'role'  => $authenticated->role,
+        ]);
 
+        $session->set('old_input', []);
+        flash('success', 'Welcome back!');
+
+        $this->redirect('home');
+    }
 }

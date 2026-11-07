@@ -1,35 +1,88 @@
+#!/usr/bin/env php
 <?php
 
-if(PHP_SAPI !== 'cli') {
-    die('This script can only be run from the command line.');
+/**
+ * Sh - command line entry point.
+ *
+ *   php sh help
+ *   php sh db:migrate
+ *   php sh make:model Post
+ */
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit('This script can only be run from the command line.');
 }
 
-define('DS', DIRECTORY_SEPARATOR);
-define('CPATH', __DIR__.DIRECTORY_SEPARATOR);
-define('ROOTPATH', __DIR__ . DS);
-chdir(CPATH);
+define('BASE_PATH', __DIR__);
 
-$action = $argv[1] ?? 'help';
+if (!is_file(BASE_PATH . '/app/core/config.php')) {
+    fwrite(STDERR, "Missing app/core/config.php\nCopy app/core/config.example.php and adjust the values.\n");
+    exit(1);
+}
 
-require_once CPATH."app".DS."sh".DS."init.php";
+chdir(BASE_PATH);
 
-$sh = new App\Sh\sh;
+require BASE_PATH . '/app/sh/init.php';
 
-if(empty($action)) {
-    call_user_func_array([$sh, 'help'], []);
-} else {
+$command = $argv[1] ?? 'help';
+$args = array_slice($argv, 2);
 
-    $action = explode(':', $action);
-    if($action[0] == '--help') {
-        call_user_func_array([$sh, 'help'], []);
-        exit;
-    }
-    if(is_callable([$sh, $action[0]])){
+$sh = new App\Sh\Sh();
 
-        call_user_func_array([$sh, $action[0]],[$argv]);
-    }else {
-        echo "Invalid command\n";
-        call_user_func_array([$sh, 'help'], []);
-    }
+switch ($command) {
+    case 'help':
+    case '--help':
+    case '-h':
+        $sh->help();
+        break;
 
+    case 'db:create':
+        $sh->dbCreate();
+        break;
+
+    case 'db:drop':
+        $sh->dbDrop();
+        break;
+
+    case 'db:migrate':
+        $sh->dbMigrate();
+        break;
+
+    case 'db:seed':
+        $sh->dbSeed();
+        break;
+
+    case 'migrate:status':
+        $sh->migrateStatus();
+        break;
+
+    case 'migrate:rollback':
+        $sh->migrateRollback();
+        break;
+
+    case 'migrate:reset':
+        $sh->migrateReset();
+        break;
+
+    case 'migrate:refresh':
+        $sh->migrateRefresh();
+        break;
+
+    case 'make:controller':
+        $sh->makeController($args[0] ?? null);
+        break;
+
+    case 'make:model':
+        $sh->makeModel($args[0] ?? null);
+        break;
+
+    case 'make:migration':
+        $sh->makeMigration($args);
+        break;
+
+    default:
+        $sh->error("unknown command '{$command}'.");
+        $sh->help();
+        exit(1);
 }

@@ -1,123 +1,86 @@
-<?php 
+<?php
 
 /**
- * Secure Request class with CSRF Protection
- * Handles GET, POST, and FILES variables safely
+ * Read-only access to the current HTTP request.
+ *
+ * Values are returned unescaped: escape at the point of output with esc().
+ * CSRF handling lives in Core\Session so there is a single source of truth.
  */
 
 namespace Core;
 
-defined('ROOTPATH') OR exit('Access Denied!');
+defined('BASE_PATH') OR exit('Access Denied!');
 
 class Request
 {
-	public function __construct()
-	{
-		if (session_status() === PHP_SESSION_NONE) {
-			session_start();
-		}
-	}
+    public function method(): string
+    {
+        return strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+    }
 
-	/** Check which request method was used **/
-	public function method(): string
-	{
-		return $_SERVER['REQUEST_METHOD'] ?? 'GET';
-	}
+    public function isPost(): bool
+    {
+        return $this->method() === 'POST';
+    }
 
-	/** Check if data was posted **/
-	public function posted(): bool
-	{
-		return $_SERVER['REQUEST_METHOD'] === "POST" && !empty($_POST);
-	}
+    public function posted(): bool
+    {
+        return $this->isPost() && $_POST !== [];
+    }
 
-	/** Get a value from the POST variable **/
-	public function post(string $key = '', mixed $default = ''): mixed
-	{
-		if (empty($key)) {
-			return $this->sanitizeArray($_POST);
-		}
+    /** Read from $_POST. */
+    public function post(string $key = '', mixed $default = ''): mixed
+    {
+        if ($key === '') {
+            return $_POST;
+        }
 
-		return isset($_POST[$key]) ? $this->sanitize($_POST[$key]) : $default;
-	}
+        return $_POST[$key] ?? $default;
+    }
 
-	/** Get a value from the FILES variable **/
-	public function files(string $key = '', mixed $default = ''): mixed
-	{
-		return $key === '' ? $_FILES : ($_FILES[$key] ?? $default);
-	}
+    /** Read from $_GET. */
+    public function get(string $key = '', mixed $default = ''): mixed
+    {
+        if ($key === '') {
+            return $_GET;
+        }
 
-	/** Get a value from the GET variable **/
-	public function get(string $key = '', mixed $default = ''): mixed
-	{
-		if (empty($key)) {
-			return $this->sanitizeArray($_GET);
-		}
+        return $_GET[$key] ?? $default;
+    }
 
-		return isset($_GET[$key]) ? $this->sanitize($_GET[$key]) : $default;
-	}
+    /** Read from $_FILES. */
+    public function files(string $key = '', mixed $default = ''): mixed
+    {
+        if ($key === '') {
+            return $_FILES;
+        }
 
-	/** Get a value from the REQUEST variable (GET or POST) **/
-	public function input(string $key, mixed $default = ''): mixed
-	{
-		return isset($_REQUEST[$key]) ? $this->sanitize($_REQUEST[$key]) : $default;
-	}
+        return $_FILES[$key] ?? $default;
+    }
 
-	/** Get all values from the REQUEST variable **/
-	public function all(): mixed
-	{
-		return $this->sanitizeArray($_REQUEST);
-	}
+    /** Read a value from the query string, falling back to the body. */
+    public function input(string $key, mixed $default = ''): mixed
+    {
+        return $_POST[$key] ?? $_GET[$key] ?? $default;
+    }
 
-	/** Generate a CSRF token **/
-	public function generateCsrfToken(): string
-	{
-		if (empty($_SESSION['csrf_token'])) {
-			$_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-		}
-		return $_SESSION['csrf_token'];
-	}
+    /** Query string values merged with the body (body wins). */
+    public function all(): array
+    {
+        return array_merge($_GET, $_POST);
+    }
 
-	/** Validate the CSRF token **/
-	public function validateCsrfToken(): bool
-	{
-		if (!$this->posted()) {
-			return true; // No CSRF check needed for GET requests
-		}
+    /** CSRF token submitted with the request. */
+    public function csrfToken(): ?string
+    {
+        $token = $_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null;
 
-		$csrf_token = $this->post('csrf_token');
+        return is_string($token) ? $token : null;
+    }
 
-		if (empty($csrf_token) || !isset($_SESSION['csrf_token']) || $csrf_token !== $_SESSION['csrf_token']) {
-			return false; // Invalid CSRF token
-		}
-
-		// Optional: Regenerate token after successful validation
-		unset($_SESSION['csrf_token']);
-		return true;
-	}
-
-	/** Sanitize input to prevent XSS **/
-	private function sanitize(mixed $value): mixed
-	{
-		if (is_array($value)) {
-			return $this->sanitizeArray($value);
-		}
-		return htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
-	}
-
-	/** Sanitize an entire array **/
-	private function sanitizeArray(array $array): array
-	{
-		return array_map([$this, 'sanitize'], $array);
-	}
-
-	// In app/Core/Request.php
-
-	public function validate_csrf(): bool
-	{
-		$session = new \Core\Session();
-		$token = $this->post('csrf_token');
-
-		return $session->validate_csrf($token);
-	}
-
+    /** Whether the submitted CSRF token matches the session token. */
+    public function validate_csrf(): bool
+    {
+        return (new Session())->validate_csrf($this->csrfToken());
+    }
 }
